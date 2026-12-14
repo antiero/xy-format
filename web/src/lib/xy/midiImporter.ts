@@ -1042,9 +1042,9 @@ function buildTrackPatterns(
               mapGmDrums,
             )
           : [];
-      patterns.push(
-        xyNotes.length > 0 ? xyNotes.slice(0, MAX_NOTES_PER_PATTERN) : null,
-      );
+      // Patterns past the device's 120-note limit are split into overflow
+      // layers by bankTrackPatterns, so keep every note here.
+      patterns.push(xyNotes.length > 0 ? xyNotes : null);
     }
     trackPatterns.set(slot, patterns);
   }
@@ -1092,10 +1092,14 @@ type BankedArrangement = {
   sceneMutes: boolean[][];
   activeTracks: number[];
   sourceHosts: Record<number, number[]>;
+  /** Overflow notes that found no free instrument track. */
+  droppedNotes: number;
 };
 
 type SourcePatternBank = {
   sourceTrack: number;
+  /** 0 = the source's first 120 notes per window; 1+ = overflow layers. */
+  layer: number;
   uniquePatterns: Array<{ steps: number; notes: PatternNoteInput[] }>;
   windowPatternIndexes: Array<number | null>;
   hosts: number[];
@@ -1448,51 +1452,39 @@ function bankTrackPatterns(
   const bankCapacity = hasVariableLengths
     ? MAX_PATTERNS_PER_TRACK - 1
     : MAX_PATTERNS_PER_TRACK;
-  const sources: SourcePatternBank[] = [];
+  const mainSources: SourcePatternBank[] = [];
+  const overflowSources: SourcePatternBank[] = [];
 
   for (const [sourceTrack, windows] of Array.from(patterns.entries()).sort(
     ([a], [b]) => a - b,
   )) {
-    const uniqueBySignature = new Map<string, number>();
-    const uniquePatterns: Array<{
-      steps: number;
-      notes: PatternNoteInput[];
-    }> = [];
-    const windowPatternIndexes: Array<number | null> = [];
-
-    for (const [windowIndex, window] of windows.entries()) {
-      if (!window || window.length === 0) {
-        windowPatternIndexes.push(null);
-        continue;
-      }
-      const steps = patternSteps[windowIndex] ?? PATTERN_16THS;
-      const key = `${steps}|${patternSignature(window)}`;
-      let patternIndex = uniqueBySignature.get(key);
-      if (patternIndex === undefined) {
-        patternIndex = uniquePatterns.length;
-        uniqueBySignature.set(key, patternIndex);
-        uniquePatterns.push({ steps, notes: window });
-      }
-      windowPatternIndexes.push(patternIndex);
-    }
-
-    if (uniquePatterns.length > 0) {
-      sources.push({
+    // OP-XY patterns hold at most 120 notes. Split each window, in time
+    // order, into 120-note layers. Layer 0 stays on the source track; each
+    // further layer plays the same sound on a spare track in the same scene.
+    const layeredWindows = windows.map((window) =>
+      window ? splitPatternLayers(window) : [],
+    );
+    const layerCount = Math.max(
+      1,
+      ...layeredWindows.map((layers) => layers.length),
+    );
+    for (let layer = 0; layer < layerCount; layer++) {
+      const source = collectSourceBank(
         sourceTrack,
-        uniquePatterns,
-        windowPatternIndexes,
-        hosts: [],
-        silentPatternIndexes: [],
-        timingPatternRoutes: new Map(),
-      });
+        layer,
+        layeredWindows.map((layers) => layers[layer] ?? null),
+        patternSteps,
+      );
+      if (source.uniquePatterns.length === 0) continue;
+      (layer === 0 ? mainSources : overflowSources).push(source);
     }
   }
 
-  if (sources.length === 0) {
+  if (mainSources.length === 0) {
     throw new Error("No notes remained after MIDI segmentation.");
   }
 
-  const requiredTracks = sources.reduce(
+  const requiredTracks = mainSources.reduce(
     (total, source) =>
       total + Math.ceil(source.uniquePatterns.length / bankCapacity),
     0,
@@ -1503,7 +1495,9 @@ function bankTrackPatterns(
     );
   }
 
-  const reservedTracks = new Set(sources.map((source) => source.sourceTrack));
+  const reservedTracks = new Set(
+    mainSources.map((source) => source.sourceTrack),
+  );
   const freeTracks = Array.from(
     { length: INSTRUMENT_TRACK_COUNT },
     (_, index) => index + 1,
@@ -1511,7 +1505,7 @@ function bankTrackPatterns(
   const out: TrackPatternMap = {};
   const trackTemplates: TrackTemplateMap = {};
 
-  for (const source of sources) {
+  for (const source of mainSources) {
     const bankCount = Math.ceil(source.uniquePatterns.length / bankCapacity);
     source.hosts = [source.sourceTrack];
     while (source.hosts.length < bankCount) {
@@ -1521,7 +1515,33 @@ function bankTrackPatterns(
       }
       source.hosts.push(host);
     }
+  }
 
+  // Overflow layers use whatever instrument tracks remain, lowest layer
+  // first. A layer that cannot get every bank it needs is left out.
+  let droppedNotes = 0;
+  const placedOverflow: SourcePatternBank[] = [];
+  overflowSources.sort(
+    (a, b) => a.layer - b.layer || a.sourceTrack - b.sourceTrack,
+  );
+  for (const source of overflowSources) {
+    const bankCount = Math.ceil(source.uniquePatterns.length / bankCapacity);
+    if (freeTracks.length < bankCount) {
+      droppedNotes += source.windowPatternIndexes.reduce<number>(
+        (sum, patternIndex) =>
+          patternIndex === null
+            ? sum
+            : sum + source.uniquePatterns[patternIndex].notes.length,
+        0,
+      );
+      continue;
+    }
+    source.hosts = freeTracks.splice(0, bankCount);
+    placedOverflow.push(source);
+  }
+  const sources = [...mainSources, ...placedOverflow];
+
+  for (const source of sources) {
     source.hosts.forEach((host, bankIndex) => {
       const begin = bankIndex * bankCapacity;
       const bank = source.uniquePatterns.slice(begin, begin + bankCapacity);
@@ -1530,10 +1550,13 @@ function bankTrackPatterns(
     });
 
     if (hasVariableLengths) {
+      // Overflow layers never carry scene timing: the main layer does.
       const emptyWindowSteps = new Set(
-        source.windowPatternIndexes.flatMap((patternIndex, sceneIndex) =>
-          patternIndex === null ? [patternSteps[sceneIndex]] : [],
-        ),
+        source.layer > 0
+          ? []
+          : source.windowPatternIndexes.flatMap((patternIndex, sceneIndex) =>
+              patternIndex === null ? [patternSteps[sceneIndex]] : [],
+            ),
       );
       for (const steps of emptyWindowSteps) {
         const exactIndex = source.uniquePatterns.findIndex(
@@ -1601,7 +1624,7 @@ function bankTrackPatterns(
       });
       const uniquePatternIndex = source.windowPatternIndexes[sceneIndex];
       if (uniquePatternIndex === null || uniquePatternIndex === undefined) {
-        if (hasVariableLengths) {
+        if (hasVariableLengths && source.layer === 0) {
           const desiredSteps = patternSteps[sceneIndex] ?? PATTERN_16THS;
           const timingRoute = source.timingPatternRoutes.get(desiredSteps);
           if (timingRoute) {
@@ -1638,9 +1661,59 @@ function bankTrackPatterns(
     sceneRows,
     sceneMutes,
     activeTracks,
-    sourceHosts: Object.fromEntries(
-      sources.map((source) => [source.sourceTrack, [...source.hosts]]),
+    sourceHosts: sources.reduce<Record<number, number[]>>(
+      (hostsBySource, source) => {
+        (hostsBySource[source.sourceTrack] ??= []).push(...source.hosts);
+        return hostsBySource;
+      },
+      {},
     ),
+    droppedNotes,
+  };
+}
+
+function splitPatternLayers(notes: PatternNoteInput[]): PatternNoteInput[][] {
+  const layers: PatternNoteInput[][] = [];
+  for (let start = 0; start < notes.length; start += MAX_NOTES_PER_PATTERN) {
+    layers.push(notes.slice(start, start + MAX_NOTES_PER_PATTERN));
+  }
+  return layers;
+}
+
+function collectSourceBank(
+  sourceTrack: number,
+  layer: number,
+  windows: Array<PatternNoteInput[] | null>,
+  patternSteps: number[],
+): SourcePatternBank {
+  const uniqueBySignature = new Map<string, number>();
+  const uniquePatterns: SourcePatternBank["uniquePatterns"] = [];
+  const windowPatternIndexes: Array<number | null> = [];
+
+  for (const [windowIndex, window] of windows.entries()) {
+    if (!window || window.length === 0) {
+      windowPatternIndexes.push(null);
+      continue;
+    }
+    const steps = patternSteps[windowIndex] ?? PATTERN_16THS;
+    const key = `${steps}|${patternSignature(window)}`;
+    let patternIndex = uniqueBySignature.get(key);
+    if (patternIndex === undefined) {
+      patternIndex = uniquePatterns.length;
+      uniqueBySignature.set(key, patternIndex);
+      uniquePatterns.push({ steps, notes: window });
+    }
+    windowPatternIndexes.push(patternIndex);
+  }
+
+  return {
+    sourceTrack,
+    layer,
+    uniquePatterns,
+    windowPatternIndexes,
+    hosts: [],
+    silentPatternIndexes: [],
+    timingPatternRoutes: new Map(),
   };
 }
 
@@ -1833,6 +1906,26 @@ export function buildMidiProjectFromBytes(
       throw error;
     }
   }
+  if (banked.droppedNotes > 0 && includeDerivedParts) {
+    // Source notes past a 120-note pattern need spare tracks. Give those
+    // tracks to the real MIDI before generated secondary parts.
+    const sourceOnlyPatterns = buildTrackPatterns(
+      selection,
+      timeline,
+      range.windows,
+      false,
+      mapGmDrums,
+    );
+    try {
+      const sourceOnly = bankTrackPatterns(sourceOnlyPatterns, patternSteps);
+      if (sourceOnly.droppedNotes < banked.droppedNotes) {
+        banked = sourceOnly;
+        trackPatterns = sourceOnlyPatterns;
+      }
+    } catch {
+      // Keep the arrangement that already fits.
+    }
+  }
 
   const rawTrackTemplates: Record<number, Uint8Array> = {};
   for (const [sourceTrackText, hosts] of Object.entries(banked.sourceHosts)) {
@@ -1907,9 +2000,10 @@ export function buildMidiProjectFromBytes(
     rangeStart16ths: range.start16ths,
     rangeEnd16ths: range.end16ths,
     rangeWasAutoFit,
-    importedNotes: Object.values(notesPerPatternByTrack(trackPatterns))
-      .flat()
-      .reduce((sum, count) => sum + count, 0),
+    importedNotes:
+      Object.values(notesPerPatternByTrack(trackPatterns))
+        .flat()
+        .reduce((sum, count) => sum + count, 0) - banked.droppedNotes,
     activeTracks,
     notesPerPatternByTrack: notesPerPatternByTrack(trackPatterns),
     trackSelection: buildTrackSelectionSummary({
