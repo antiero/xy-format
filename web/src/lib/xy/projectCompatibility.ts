@@ -17,6 +17,21 @@ export type XYProjectCompatibilityAssessment = {
 
 const KNOWN_EDITABLE_HEADER_VERSIONS = new Set(["09130386", "09130686"]);
 
+/**
+ * OS 1.2.x projects (family 0x14) share the 0x13 decoded topology: same track
+ * base, stride, leaders and footer (docs/logs/2026-10-16_os_1_2_0_layout_diff.md).
+ * Byte 6 varies between point releases, so accept any minor in the family.
+ */
+function isEditableHeaderVersion(header: Uint8Array): boolean {
+  if (KNOWN_EDITABLE_HEADER_VERSIONS.has(hex(header.slice(4)))) return true;
+  return (
+    header.length === 8 &&
+    header[4] === 0x09 &&
+    header[5] === 0x14 &&
+    header[7] === 0x86
+  );
+}
+
 function hex(bytes: Uint8Array): string {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join(
     "",
@@ -51,7 +66,7 @@ export async function assessXYProject(
   );
 
   return {
-    status: KNOWN_EDITABLE_HEADER_VERSIONS.has(headerVersion)
+    status: isEditableHeaderVersion(header)
       ? "knownCompatible"
       : "unknownFirmware",
     headerVersion,

@@ -42,6 +42,28 @@ export async function loadXYFile(file: File): Promise<XYFileLoadResult> {
   };
 }
 
+/**
+ * Explicit user override: open a project whose firmware layout is not yet
+ * verified. The original header is kept, so exports carry the same firmware
+ * stamp. Opaque bytes are edited in place, but fields new to that firmware are
+ * unmapped and device behaviour is untested.
+ */
+export function openUnverifiedForEditing(
+  result: Extract<XYFileLoadResult, { kind: "diagnostic" }>,
+): Extract<XYFileLoadResult, { kind: "editable" }> {
+  const imageProject = ImageProject.fromBytes(result.originalBytes);
+  return {
+    kind: "editable",
+    project: buildProjectViewModel(
+      imageProject,
+      result.fileName,
+      undefined,
+      false,
+    ),
+    assessment: result.assessment,
+  };
+}
+
 export function loadXYBytes(
   bytes: Uint8Array,
   fileName = "project.xy",

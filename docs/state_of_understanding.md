@@ -409,3 +409,23 @@ the fresh 1.1.25 baseline and four odd-scale saves.
 - Checklist: `docs/parse_capability_checklist.md`
 - Contributor map: `docs/workflows/contributor_inspection_workflow.md`
 - Logs: `docs/logs/2026-06-12_*.md`, `docs/logs/2026-06-09_app_preset_probe_inspection.md`
+
+## 2026-12-14 — OS 1.2.x projects editable in XY Buddy
+
+### Belief
+
+- Container headers `09 14 ?? 86` (family `0x14`, any minor) use the `0x13`
+  decoded topology: track base 3,449, 17,876-byte stride, 16 leaders, 56-byte
+  footer. Evidence: the 1.2.0 Drumline captures (E2), verified locally.
+- XY Buddy (web and Mac app) now treats this family as `knownCompatible`, so
+  it allows editing and device transfer. A project saved on OS 1.2.6 prompted
+  this. The 1.2.6 minor byte is not yet in the corpus.
+- The Phase 2 load tests in `docs/logs/2026-10-16_os_1_2_0_layout_diff.md`
+  have not run. Fields new in 1.2 (filter drive, detune, global
+  `0x3D..0x44`) are unmapped and preserved only because image edits work in
+  place.
+
+### Next decisive test
+
+Save a 1.2.6 project after an XY Buddy edit, load it on the device, re-save,
+and diff the decoded image against the XY Buddy export.
