@@ -78,8 +78,14 @@ Status: gaps 1 and 2 were fixed on 2026-10-16.
    Until hardware test `j_` below passes, gate Drumline donors to authoring on
    a 1.2.0 baseline. Failing that, label the export "OS 1.2.0+ only" and block
    it when the target is known to be older.
-3. `projectCompatibility.ts` `KNOWN_EDITABLE_HEADER_VERSIONS` correctly
-   excludes `09140786` today. Keep it that way until the gate below passes.
+3. ~~`projectCompatibility.ts` `KNOWN_EDITABLE_HEADER_VERSIONS` correctly
+   excludes `09140786` today. Keep it that way until the gate below passes.~~
+   **2026-12-14:** XY Buddy now opens the whole family `09 14 ?? 86` for
+   editing and device transfer. This rests on the locally verified Drumline
+   captures and the identical blank-project topology above, and was done
+   before the full hardware plan below. It was prompted by a project saved on
+   OS 1.2.6 that opened read-only. Unknown families still open read-only, with
+   an **edit anyway** override that keeps device transfer blocked.
 
 ## Hardware validation plan
 
