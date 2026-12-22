@@ -15,6 +15,18 @@ export type XYProjectCompatibilityAssessment = {
   patternCounts: number[];
 };
 
+/**
+ * Edit's notes go into the open project, which keeps its firmware header, so
+ * an unverified project stays unverified. With none open they go into the
+ * blank baseline, which is known.
+ */
+export function statusAfterLinearImport(
+  hadOpenProject: boolean,
+  status: XYProjectCompatibilityStatus,
+): XYProjectCompatibilityStatus {
+  return hadOpenProject ? status : "knownCompatible";
+}
+
 const KNOWN_EDITABLE_HEADER_VERSIONS = new Set(["09130386", "09130686"]);
 
 /**

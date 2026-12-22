@@ -4,6 +4,7 @@ import {
   loadXYFile,
   openUnverifiedForEditing,
 } from "../src/lib/xy/projectLoader";
+import { statusAfterLinearImport } from "../src/lib/xy/projectCompatibility";
 
 const baseline = new Uint8Array(
   readFileSync(new URL("../public/baselines/blank.xy", import.meta.url)),
@@ -70,5 +71,19 @@ describe("project compatibility gate", () => {
     expect(opened.kind).toBe("editable");
     expect(opened.assessment.status).toBe("unknownFirmware");
     expect(opened.project.tracks.length).toBe(16);
+  });
+});
+
+describe("compatibility after Edit sends notes back", () => {
+  it("keeps an unverified project blocked from device transfer", () => {
+    expect(statusAfterLinearImport(true, "unknownFirmware")).toBe(
+      "unknownFirmware",
+    );
+  });
+
+  it("clears the block for a new project built from the blank baseline", () => {
+    expect(statusAfterLinearImport(false, "unknownFirmware")).toBe(
+      "knownCompatible",
+    );
   });
 });
