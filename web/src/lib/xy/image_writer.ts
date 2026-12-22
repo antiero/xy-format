@@ -17,6 +17,7 @@ export const TRACK_BASE0 = 0x0d79;
 export const TRACK_STRIDE = 17876;
 export const TRACK_COUNT = 16;
 export const MAX_PATTERNS_PER_TRACK = 16;
+export const MAX_NOTES_PER_PATTERN = 120;
 
 export const OFF_PATTERN_STEPS = 0x01;
 export const OFF_BARS = OFF_PATTERN_STEPS;
@@ -36,6 +37,8 @@ export const OFF_PRESET_PATH = 0x453f;
 export const PRESET_PATH_MAX = 48;
 export const OFF_NOTE_COUNT = 0x456f;
 export const NOTE_SIZE = 12;
+const PERFORMANCE_LANES = 3;
+const PERFORMANCE_FRAME_SIZE = 4;
 export const STEP_TICKS = 480;
 
 export const GLOBAL_TEMPO = 0x00;
@@ -195,12 +198,68 @@ function patternPayload(pattern: ArrangementPatternInput): {
   return { notes: pattern.notes ?? [], steps };
 }
 
-function patternStruct(
+/** Offset of the pitch bend, mod wheel and aftertouch lists after the notes. */
+function performanceOffset(image: Uint8Array, start: number): number {
+  const count = start + OFF_NOTE_COUNT;
+  return count + 1 + image[count] * NOTE_SIZE;
+}
+
+/** Bytes of keyframes in those three count-prefixed lists. */
+function performanceSize(image: Uint8Array, start: number): number {
+  let offset = performanceOffset(image, start);
+  let size = 0;
+  for (let lane = 0; lane < PERFORMANCE_LANES; lane++) {
+    const bytes = image[offset] * PERFORMANCE_FRAME_SIZE;
+    size += bytes;
+    offset += 1 + bytes;
+  }
+  return size;
+}
+
+/** Length of the struct at `start` with its notes and performance keyframes. */
+function structLength(image: Uint8Array, start: number): number {
+  return (
+    TRACK_STRIDE +
+    image[start + OFF_NOTE_COUNT] * NOTE_SIZE +
+    performanceSize(image, start)
+  );
+}
+
+function structAt(image: Uint8Array, start: number): Uint8Array {
+  return image.slice(start, start + structLength(image, start));
+}
+
+/** A copy of a track or pattern struct with its notes taken out. */
+function structWithoutNotes(struct: Uint8Array): Uint8Array {
+  const out = replaceRangeBytes(
+    struct,
+    OFF_NOTE_COUNT + 1,
+    performanceOffset(struct, 0),
+    new Uint8Array(),
+  );
+  out[OFF_NOTE_COUNT] = 0;
+  return out;
+}
+
+/** A copy with neither notes nor recorded bends, wheel moves or aftertouch. */
+export function structWithoutPerformance(struct: Uint8Array): Uint8Array {
+  const out = structWithoutNotes(struct);
+  const start = OFF_NOTE_COUNT + 1;
+  return replaceRangeBytes(
+    out,
+    start,
+    start + PERFORMANCE_LANES + performanceSize(out, 0),
+    new Uint8Array(PERFORMANCE_LANES),
+  );
+}
+
+/** A pattern with `pattern`'s notes and length, and everything else from `baseStruct`. */
+export function patternStruct(
   baseStruct: Uint8Array,
   pattern: ArrangementPatternInput,
 ): Uint8Array {
   const { notes, steps } = patternPayload(pattern);
-  const st = new Uint8Array(baseStruct);
+  const st = structWithoutNotes(baseStruct);
 
   if (steps !== undefined) {
     if (steps < 1 || steps > 64) {
@@ -215,7 +274,7 @@ function patternStruct(
     return st;
   }
 
-  if (notes.length > 120) {
+  if (notes.length > MAX_NOTES_PER_PATTERN) {
     throw new Error("pattern note limit exceeded");
   }
 
@@ -273,7 +332,7 @@ export function leaderStartsFromImage(image: Uint8Array): number[] {
     if (noteCount > 120) {
       return [];
     }
-    pos += TRACK_STRIDE + noteCount * NOTE_SIZE;
+    pos += structLength(image, pos);
     for (let pattern = 1; pattern < patternCount; pattern++) {
       const cloneStart = pos - 1;
       if (cloneStart + OFF_NOTE_COUNT >= image.length) {
@@ -283,7 +342,7 @@ export function leaderStartsFromImage(image: Uint8Array): number[] {
       if (noteCount > 120) {
         return [];
       }
-      pos = cloneStart + TRACK_STRIDE + noteCount * NOTE_SIZE;
+      pos = cloneStart + structLength(image, cloneStart);
     }
   }
   return leaders;
@@ -321,7 +380,7 @@ export function patternStartsFromImage(image: Uint8Array): number[][] {
     if (noteCount > 120) {
       return trackPatterns;
     }
-    pos += TRACK_STRIDE + noteCount * NOTE_SIZE;
+    pos += structLength(image, pos);
     for (let pattern = 1; pattern < patternCount; pattern++) {
       const cloneStart = pos - 1;
       if (cloneStart + OFF_NOTE_COUNT >= image.length) {
@@ -332,7 +391,7 @@ export function patternStartsFromImage(image: Uint8Array): number[][] {
       if (noteCount > 120) {
         return trackPatterns;
       }
-      pos = cloneStart + TRACK_STRIDE + noteCount * NOTE_SIZE;
+      pos = cloneStart + structLength(image, cloneStart);
     }
     trackPatterns.push(patternStarts);
   }
@@ -356,7 +415,7 @@ export function trackDataEndFromImage(image: Uint8Array): number | null {
     if (noteCount > 120) {
       return null;
     }
-    pos += TRACK_STRIDE + noteCount * NOTE_SIZE;
+    pos += structLength(image, pos);
     for (let pattern = 1; pattern < patternCount; pattern++) {
       const cloneStart = pos - 1;
       if (cloneStart + OFF_NOTE_COUNT >= image.length) {
@@ -366,7 +425,7 @@ export function trackDataEndFromImage(image: Uint8Array): number | null {
       if (noteCount > 120) {
         return null;
       }
-      pos = cloneStart + TRACK_STRIDE + noteCount * NOTE_SIZE;
+      pos = cloneStart + structLength(image, cloneStart);
     }
   }
   return pos;
@@ -384,10 +443,13 @@ export function buildArrangementFromBytes(
     throw new Error("could not locate baseline track structs");
   }
 
+  const tailStart = trackDataEndFromImage(base);
+  if (tailStart === null) {
+    throw new Error("could not locate the end of the baseline tracks");
+  }
   const parts: Uint8Array[] = [base.slice(0, starts[0])];
 
   for (let track = 1; track <= TRACK_COUNT; track++) {
-    const start = starts[track - 1];
     const templateTrack = trackTemplates[track] ?? track;
     if (templateTrack < 1 || templateTrack > TRACK_COUNT) {
       throw new Error(`invalid template track ${templateTrack} for T${track}`);
@@ -400,12 +462,9 @@ export function buildArrangementFromBytes(
       );
     }
     const baseStruct =
-      suppliedStruct ??
-      base.subarray(templateStart, templateStart + TRACK_STRIDE);
+      suppliedStruct ?? structWithoutPerformance(structAt(base, templateStart));
     const tail =
-      track === TRACK_COUNT
-        ? base.subarray(start + TRACK_STRIDE)
-        : new Uint8Array();
+      track === TRACK_COUNT ? base.subarray(tailStart) : new Uint8Array();
     const patterns = trackPatterns[track];
 
     if (!patterns || patterns.length === 0) {
@@ -444,7 +503,7 @@ export function trackStructTemplateFromBytes(
   if (starts.length !== TRACK_COUNT) {
     throw new Error("could not locate donor track structs");
   }
-  return image.slice(starts[track - 1], starts[track - 1] + TRACK_STRIDE);
+  return structWithoutPerformance(structAt(image, starts[track - 1]));
 }
 
 // Basic implementation of the ImageProject functionality
@@ -499,6 +558,39 @@ export class ImageProject {
   public getPatternCount(track: number): number {
     const patternsForTrack = this.patternStarts[track - 1];
     return patternsForTrack ? patternsForTrack.length : 0;
+  }
+
+  /** Every pattern struct on a track, notes included, in pattern order. */
+  public getPatternStructs(track: number): Uint8Array[] {
+    return Array.from({ length: this.getPatternCount(track) }, (_, index) => {
+      const struct = structAt(this.image, this.trackPatternStart(track, index));
+      // Byte 0 holds the leader's pattern count. Later patterns don't store
+      // it: there it is the previous struct's last byte.
+      struct[0] = 0;
+      return struct;
+    });
+  }
+
+  /** Replaces the patterns of all 16 tracks, leaving the rest of the project. */
+  public setPatternStructs(tracks: Uint8Array[][]): void {
+    const end = trackDataEndFromImage(this.image);
+    if (end === null || tracks.length !== TRACK_COUNT) {
+      throw new Error("could not locate project track structs");
+    }
+    const parts: Uint8Array[] = [this.image.slice(0, this.trackStart(1))];
+    for (const structs of tracks) {
+      if (structs.length < 1 || structs.length > MAX_PATTERNS_PER_TRACK) {
+        throw new Error(
+          `OP-XY tracks hold 1 to ${MAX_PATTERNS_PER_TRACK} patterns`,
+        );
+      }
+      const leader = new Uint8Array(structs[0]);
+      leader[0] = structs.length;
+      parts.push(leader, ...structs.slice(1).map((st) => st.subarray(1)));
+    }
+    parts.push(this.image.slice(end));
+    this.image = concatBytes(parts);
+    this.rescan();
   }
 
   public markEdited(track: number): void {
