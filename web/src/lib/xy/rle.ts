@@ -5,7 +5,8 @@
 export const HEADER_LEN = 8;
 export const MAGIC = new Uint8Array([0xdd, 0xcc, 0xbb, 0xaa]);
 export const MAX_RUN = 257; // 2 literal bytes + extension 255
-export const MAX_DECODED_PROJECT_BYTES = 2 * 1024 * 1024;
+// A full project, 16 tracks of 16 patterns with 120 notes each, is about 4.8 MB.
+export const MAX_DECODED_PROJECT_BYTES = 5 * 1024 * 1024;
 
 export class RleError extends Error {
   constructor(message: string) {

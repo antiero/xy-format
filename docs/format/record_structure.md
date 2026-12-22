@@ -29,6 +29,13 @@ lane order pitchbend / modwheel / aftertouch (vmax 8191 / 254 / 254);
 static lanes are count=1 (verified against unnamed 106–109 linear ramps,
 keyframes at exact 480-tick steps).
 
+These bytes sit directly after a pattern's note records, inside its struct.
+They also read as three count-prefixed vectors (pitchbend, modwheel,
+aftertouch) of 4-byte keyframes, so a pattern struct is
+`17876 + 12 × notes + 4 × keyframes` bytes long. Walkers that leave out the
+keyframes land early on the song table (unnamed 39, 106–109, 120; all have one
+note, so files with several notes and automation are unconfirmed).
+
 Open precision items: exact decoder state after an extension (run reset /
 chained ext), and a device test writing note==velocity with the proper
 `00` extension byte.

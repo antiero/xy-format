@@ -689,3 +689,144 @@ describe("MIDI new-project importer", () => {
     ).toBe("averylongsongtit.xy");
   });
 });
+
+function denseChordMidi(bars: number, hitsPerBar: number): Uint8Array {
+  const tpb = 480;
+  const sixteenth = tpb / 4;
+  const voicings = [
+    [57, 61, 66],
+    [57, 62, 66],
+    [56, 59, 64],
+    [56, 61, 65],
+  ];
+  const noteEvents: Array<{
+    tick: number;
+    event: Omit<MidiEvent, "deltaTime">;
+  }> = [];
+  for (let b = 0; b < bars; b++) {
+    for (let hit = 0; hit < hitsPerBar; hit++) {
+      const onset = (b * 16 + hit) * sixteenth;
+      for (const pitch of voicings[b % voicings.length]) {
+        noteEvents.push({
+          tick: onset,
+          event: {
+            type: "noteOn",
+            channel: 0,
+            noteNumber: pitch,
+            velocity: 100,
+          },
+        });
+        noteEvents.push({
+          tick: onset + sixteenth / 2,
+          event: {
+            type: "noteOff",
+            channel: 0,
+            noteNumber: pitch,
+            velocity: 0,
+          },
+        });
+      }
+    }
+  }
+  const data: MidiData = {
+    header: { format: 1, numTracks: 2, ticksPerBeat: tpb },
+    tracks: [
+      [
+        {
+          deltaTime: 0,
+          type: "setTempo",
+          meta: true,
+          microsecondsPerBeat: 500_000,
+        },
+        { deltaTime: 0, type: "endOfTrack", meta: true },
+      ],
+      [
+        ...makeTrackFromAbsolute(noteEvents),
+        { deltaTime: 0, type: "endOfTrack", meta: true },
+      ],
+    ],
+  };
+  return new Uint8Array(writeMidi(data));
+}
+
+function sceneAudibleNotes(
+  result: ReturnType<typeof buildMidiProjectFromBytes>,
+  sceneIndex: number,
+): { notes: string[]; tracks: number[] } {
+  const project = result.project.imageProject;
+  const notes: string[] = [];
+  const tracks: number[] = [];
+  for (let track = 1; track <= 8; track++) {
+    if (project.getSceneMute(sceneIndex, track)) continue;
+    const pattern = project.getScenePattern(sceneIndex, track);
+    const trackNotes = project.getNotes(track, pattern);
+    if (trackNotes.length === 0) continue;
+    tracks.push(track);
+    notes.push(...trackNotes.map((note) => `${note.tick}:${note.note}`));
+  }
+  return { notes: notes.sort(), tracks };
+}
+
+describe("MIDI import past the 120-note pattern limit", () => {
+  it("spills extra notes onto a spare track with the same sound", () => {
+    const baseline = new Uint8Array(readFileSync(BASELINE));
+    // 16 triads per bar = 192 notes per 4-bar pattern.
+    const result = buildMidiProjectFromBytes(
+      denseChordMidi(8, 16),
+      "dense.mid",
+      baseline,
+    );
+    const project = result.project.imageProject;
+
+    for (const sceneIndex of [0, 1]) {
+      const { notes, tracks } = sceneAudibleNotes(result, sceneIndex);
+      expect(notes).toHaveLength(192);
+      expect(new Set(notes).size).toBe(192);
+      expect(tracks.length).toBeGreaterThanOrEqual(2);
+      for (const track of tracks) {
+        const pattern = project.getScenePattern(sceneIndex, track);
+        expect(project.noteCount(track, pattern)).toBeLessThanOrEqual(120);
+        expect(project.getPresetPath(track, pattern)).toBe(
+          project.getPresetPath(
+            tracks[0],
+            project.getScenePattern(sceneIndex, tracks[0]),
+          ),
+        );
+      }
+    }
+    expect(result.summary.importedNotes).toBe(384);
+  });
+
+  it("keeps overflow silent in a shorter final section", () => {
+    const baseline = new Uint8Array(readFileSync(BASELINE));
+    // 6 bars: a dense 4-bar scene, then a 2-bar scene with 96 notes.
+    const result = buildMidiProjectFromBytes(
+      denseChordMidi(6, 16),
+      "dense-short-end.mid",
+      baseline,
+    );
+    const project = result.project.imageProject;
+    expect(sceneAudibleNotes(result, 0).notes).toHaveLength(192);
+    const last = sceneAudibleNotes(result, 1);
+    expect(last.notes).toHaveLength(96);
+    expect(last.tracks).toHaveLength(1);
+    expect(result.project.scenes[1].length16ths).toBe(32);
+    for (let track = 1; track <= 8; track++) {
+      const pattern = project.getScenePattern(1, track);
+      expect(project.getPatternSteps(track, pattern)).toBeLessThanOrEqual(32);
+    }
+  });
+
+  it("keeps patterns under the limit on a single track", () => {
+    const baseline = new Uint8Array(readFileSync(BASELINE));
+    // 10 triads per bar = 120 notes: exactly at the limit.
+    const result = buildMidiProjectFromBytes(
+      denseChordMidi(4, 10),
+      "full.mid",
+      baseline,
+    );
+    const { notes, tracks } = sceneAudibleNotes(result, 0);
+    expect(notes).toHaveLength(120);
+    expect(tracks).toHaveLength(1);
+  });
+});
