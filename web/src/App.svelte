@@ -23,7 +23,10 @@
     normalizeXYFileName,
     xyProjectName,
   } from "./lib/xy/projectExporter";
-  import type { XYProjectCompatibilityStatus } from "./lib/xy/projectCompatibility";
+  import {
+    statusAfterLinearImport,
+    type XYProjectCompatibilityStatus,
+  } from "./lib/xy/projectCompatibility";
   import {
     loadXYFile,
     openUnverifiedForEditing,
@@ -151,7 +154,10 @@
           console.warn("Presets not applied:", skipped);
         }
         projectStore.set(nextProject);
-        projectCompatibilityStatus = "knownCompatible";
+        projectCompatibilityStatus = statusAfterLinearImport(
+          Boolean(open),
+          projectCompatibilityStatus,
+        );
         projectFileName = xyProjectName(nextProject.fileName);
         projectCreated = true;
         currentTickStore.set(0);
