@@ -23,7 +23,12 @@
     normalizeXYFileName,
     xyProjectName,
   } from "./lib/xy/projectExporter";
-  import { loadXYFile, type XYFileLoadResult } from "./lib/xy/projectLoader";
+  import type { XYProjectCompatibilityStatus } from "./lib/xy/projectCompatibility";
+  import {
+    loadXYFile,
+    openUnverifiedForEditing,
+    type XYFileLoadResult,
+  } from "./lib/xy/projectLoader";
   import {
     exportActiveSongData,
     applyLinearSequenceEdits,
@@ -75,6 +80,9 @@
   let midiSelectionUpdating = false;
   let launchImportState: LaunchImportState = "idle";
   let projectViewMode: "pattern" | "arrange" | "song" = "arrange";
+  // Native transfer trusts this; force-opened unknown firmware stays blocked.
+  let projectCompatibilityStatus: XYProjectCompatibilityStatus =
+    "knownCompatible";
   let diagnosticProject: Extract<
     XYFileLoadResult,
     { kind: "diagnostic" }
@@ -143,6 +151,7 @@
           console.warn("Presets not applied:", skipped);
         }
         projectStore.set(nextProject);
+        projectCompatibilityStatus = "knownCompatible";
         projectFileName = xyProjectName(nextProject.fileName);
         projectCreated = true;
         currentTickStore.set(0);
@@ -260,6 +269,44 @@
     };
   }
 
+  function showEditableProject(
+    project: Extract<XYFileLoadResult, { kind: "editable" }>["project"],
+    fileName: string,
+    status: XYProjectCompatibilityStatus,
+    message = `LOADED ${fileName}`,
+  ) {
+    diagnosticProject = null;
+    projectStore.set(project);
+    projectCompatibilityStatus = status;
+    projectFileName = xyProjectName(project.fileName);
+    projectCreated = true;
+    importFileName = fileName;
+    currentTickStore.set(0);
+    reportConvertedProjectNotes(project);
+    announceDisplayMessage(message, "ok");
+  }
+
+  function editUnverifiedProject() {
+    if (!diagnosticProject) return;
+    const source = diagnosticProject;
+    try {
+      const opened = openUnverifiedForEditing(source);
+      showEditableProject(
+        opened.project,
+        source.fileName,
+        opened.assessment.status,
+        "UNVERIFIED FW",
+      );
+    } catch (error) {
+      console.error(error);
+      loadError =
+        error instanceof Error
+          ? error.message
+          : "Could not open this .xy file for editing.";
+      announceDisplayMessage("OPEN FAILED", "error");
+    }
+  }
+
   async function openXYFile(file: File) {
     loadError = "";
     importSummary = null;
@@ -277,15 +324,7 @@
         return;
       }
 
-      const project = result.project;
-      diagnosticProject = null;
-      projectStore.set(project);
-      projectFileName = xyProjectName(project.fileName);
-      projectCreated = true;
-      importFileName = file.name;
-      currentTickStore.set(0);
-      reportConvertedProjectNotes(project);
-      announceDisplayMessage(`LOADED ${file.name}`, "ok");
+      showEditableProject(result.project, file.name, result.assessment.status);
     } catch (error) {
       console.error(error);
       loadError =
@@ -308,6 +347,7 @@
     try {
       const result = await loadMidiFileAsNewProject(file);
       projectStore.set(result.project);
+      projectCompatibilityStatus = "knownCompatible";
       importSummary = result.summary;
       importedMidiFile = file;
       midiImportOptions = optionsFromMidiSummary(result.summary);
@@ -430,7 +470,7 @@
         generatorVersion: "xy-format web",
         xyFormatVersion: "live",
       },
-      compatibilityStatus: "knownCompatible",
+      compatibilityStatus: projectCompatibilityStatus,
     };
   }
 
@@ -558,6 +598,7 @@
       originalBytes={diagnosticProject.originalBytes}
       assessment={diagnosticProject.assessment}
       onClose={() => (diagnosticProject = null)}
+      onEditAnyway={editUnverifiedProject}
     />
   {:else if $projectStore}
     <WorkflowTopbar

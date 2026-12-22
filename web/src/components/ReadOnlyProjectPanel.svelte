@@ -5,6 +5,7 @@
   export let originalBytes: Uint8Array;
   export let assessment: XYProjectCompatibilityAssessment;
   export let onClose: () => void = () => {};
+  export let onEditAnyway: () => void = () => {};
 
   function saveOriginal() {
     const blob = new Blob([originalBytes as BlobPart], {
@@ -27,7 +28,8 @@
   <h1 id="readonly-project-title">{fileName}</h1>
   <p class="message">
     This project uses a firmware layout XY Buddy has not yet verified. Its
-    original bytes are preserved; editing and device transfer are disabled.
+    original bytes are preserved. Edit anyway opens it in the editor; device
+    transfer stays disabled.
   </p>
   <div class="actions">
     <button
@@ -38,12 +40,22 @@
     >
     <button
       type="button"
+      on:click={onEditAnyway}
+      title="Open this project in the editor even though its firmware layout is unverified"
+      aria-label="Edit unverified OP-XY project anyway">edit anyway</button
+    >
+    <button
+      type="button"
       class="quiet"
       on:click={onClose}
       title="Return to the project launcher"
       aria-label="Close read-only project">close</button
     >
   </div>
+  <p class="risk">
+    Edit anyway keeps the original firmware header. Save the original first:
+    exports from unverified firmware have not been tested on the device.
+  </p>
   <p class="fingerprint" title={`Layout ${assessment.layoutFingerprint}`}>
     firmware layout {assessment.headerVersion}
   </p>
@@ -100,6 +112,14 @@
   .quiet {
     color: var(--xy-text-muted);
     background: transparent;
+  }
+
+  .risk {
+    max-width: 430px;
+    margin: 18px auto 0;
+    color: var(--xy-text-dim);
+    font-size: 11px;
+    line-height: 1.5;
   }
 
   .fingerprint {

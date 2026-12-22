@@ -13,7 +13,7 @@ Device screenshots supplied for this work show the USB audio choices `2 ch`, `2 
 - Existing corpus-proven container headers `09130386` and `09130686` remain editable.
 - A structurally valid but unknown header opens read-only, retains the original bytes, and cannot enter an edit or device-transfer path.
 - RLE decoding stops at 2 MiB of decoded project data.
-- General OP-XY OS 1.2.0 project editing and device writes remain disabled while the new container header and unmapped 1.2.0 fields are under review.
+- ~~General OP-XY OS 1.2.0 project editing and device writes remain disabled while the new container header and unmapped 1.2.0 fields are under review.~~ **2026-12-14:** enabled in XY Buddy for header family `09 14 ?? 86` (OS 1.2.x). Unmapped 1.2 fields are preserved by in-place image edits; see `2026-10-16_os_1_2_0_layout_diff.md`.
 - Drumline, filter drive, and detune are not mapped from release notes alone. They require controlled device-authored fixture diffs.
 - The two device-authored Drumline captures use header `ddccbbaa09140786` and the established 289,521-byte decoded layout. All assigned tracks passed preset-identity, one-pattern, and zero-note validation. The nine unique Drumline donors are now available in the web preset chooser; this bounded opaque-track reuse does not enable general 1.2.0 project editing.
 
