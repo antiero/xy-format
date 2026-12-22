@@ -26,11 +26,13 @@
   import { loadXYFile, type XYFileLoadResult } from "./lib/xy/projectLoader";
   import {
     exportActiveSongData,
+    applyLinearSequenceEdits,
     buildLinearSequenceProject,
     applyLinearSequencePresets,
     presetCatalogJSON,
     type LinearSequencePayload,
   } from "./lib/xy/linearBridge";
+  import type { XYProjectViewModel } from "./lib/xy/projectViewModel";
   import {
     loadMidiFileAsNewProject,
     type MidiImportOptions,
@@ -106,30 +108,37 @@
 
     window.addEventListener("xybuddy-apply-device-sample", handleDeviceSample);
 
-    const handleLinearImport = async (event: Event) => {
-      const custom = event as CustomEvent<LinearSequencePayload>;
-      const payload = custom?.detail;
-      if (!payload) return;
-
+    const importLinearSequence = async (
+      payload: LinearSequencePayload,
+    ): Promise<{ ok: boolean; error?: string }> => {
       try {
-        let baseline: Uint8Array;
-        if ($projectStore) {
-          baseline = $projectStore.imageProject.toBytes();
+        const open = $projectStore;
+        let edited: XYProjectViewModel;
+        if (open && payload.scenes) {
+          edited = applyLinearSequenceEdits(open, {
+            tempoBPM: payload.tempoBPM,
+            scenes: payload.scenes,
+            notes: payload.notes,
+          });
         } else {
-          const res = await fetch(
-            `${import.meta.env.BASE_URL}baselines/blank.xy`,
+          let baseline: Uint8Array;
+          if (open) {
+            baseline = open.imageProject.toBytes();
+          } else {
+            const res = await fetch(
+              `${import.meta.env.BASE_URL}baselines/blank.xy`,
+            );
+            if (!res.ok) throw new Error("Could not load blank.xy baseline");
+            baseline = new Uint8Array(await res.arrayBuffer());
+          }
+          edited = buildLinearSequenceProject(
+            baseline,
+            payload,
+            payload.filename || (open?.fileName ?? "PianoRoll.xy"),
           );
-          if (!res.ok) throw new Error("Could not load blank.xy baseline");
-          baseline = new Uint8Array(await res.arrayBuffer());
         }
-
-        const fileName =
-          payload.filename || ($projectStore?.fileName ?? "PianoRoll.xy");
         const { project: nextProject, skipped } =
-          await applyLinearSequencePresets(
-            buildLinearSequenceProject(baseline, payload, fileName),
-            payload.presetIdsByTrack,
-          );
+          await applyLinearSequencePresets(edited, payload.presetIdsByTrack);
         if (skipped.length > 0) {
           console.warn("Presets not applied:", skipped);
         }
@@ -140,10 +149,20 @@
         readyExport = null;
         void createReadyExport(false, true);
         announceDisplayMessage("PORTED TO ARRANGER", "ok");
+        return { ok: true };
       } catch (err) {
         console.error("Failed to import linear sequence:", err);
         announceDisplayMessage("IMPORT FAILED", "error");
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
       }
+    };
+
+    const handleLinearImport = (event: Event) => {
+      const payload = (event as CustomEvent<LinearSequencePayload>)?.detail;
+      if (payload) void importLinearSequence(payload);
     };
 
     window.addEventListener(
@@ -157,6 +176,7 @@
 
     (window as any).__xyBuddyExportActiveSong = getActiveSongExportJSON;
     (window as any).__xyBuddyPresetCatalog = presetCatalogJSON;
+    (window as any).__xyBuddyImportLinearSequence = importLinearSequence;
 
     window.__xyBuddyNativeBridge?.setExportActiveSongDataHandler?.(() => {
       return getActiveSongExportJSON();
@@ -192,6 +212,7 @@
       if (typeof window !== "undefined") {
         delete (window as any).__xyBuddyExportActiveSong;
         delete (window as any).__xyBuddyPresetCatalog;
+        delete (window as any).__xyBuddyImportLinearSequence;
       }
     };
   });
