@@ -1449,6 +1449,10 @@ function bankTrackPatterns(
 ): BankedArrangement {
   const sceneCount = patternSteps.length;
   const hasVariableLengths = new Set(patternSteps).size > 1;
+  // Empty patterns must not outlast the shortest scene, because OP-XY plays a
+  // scene for as long as its longest pattern. Otherwise they get a full bar:
+  // a note added to a 1-step pattern on the device repeats on every step.
+  const emptyPatternSteps = Math.min(BAR_16THS, ...patternSteps);
   const bankCapacity = hasVariableLengths
     ? MAX_PATTERNS_PER_TRACK - 1
     : MAX_PATTERNS_PER_TRACK;
@@ -1593,7 +1597,7 @@ function bankTrackPatterns(
 
       source.hosts.forEach((host) => {
         source.silentPatternIndexes.push(out[host].length);
-        out[host].push({ steps: 1, notes: [] });
+        out[host].push({ steps: emptyPatternSteps, notes: [] });
       });
     } else {
       source.silentPatternIndexes = source.hosts.map(() => 0);
@@ -1605,7 +1609,7 @@ function bankTrackPatterns(
     .sort((a, b) => a - b);
   if (hasVariableLengths) {
     for (let track = 1; track <= TRACK_COUNT; track++) {
-      out[track] ??= [{ steps: 1, notes: [] }];
+      out[track] ??= [{ steps: emptyPatternSteps, notes: [] }];
     }
   }
 
