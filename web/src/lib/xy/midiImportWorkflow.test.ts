@@ -68,4 +68,10 @@ describe("MIDI import workflow", () => {
   it("requires the editor when source tracks exceed capacity", () => {
     expect(midiImportNeedsEditor(summary({ trackCount: 9 }))).toBe(true);
   });
+
+  it("requires the editor when a part was left out", () => {
+    expect(midiImportNeedsEditor(summary({ assignedOpXyTracks: [] }))).toBe(
+      true,
+    );
+  });
 });

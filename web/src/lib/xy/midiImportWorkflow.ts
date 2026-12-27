@@ -24,10 +24,13 @@ export function midiImportNeedsEditor(
   return (
     !!selection &&
     (selection.isSelectionRecommended ||
-      // The editor is where a part is set to import as drums or melody.
       selection.tracks.some(
         (track) =>
-          track.isDrum || track.assignedOpXyTracks.some(isDrumTrackIndex),
+          // The editor shows parts that were left out...
+          track.assignedOpXyTracks.length === 0 ||
+          // ...and is where a part is set to import as drums or melody.
+          track.isDrum ||
+          track.assignedOpXyTracks.some(isDrumTrackIndex),
       ) ||
       selection.rangeStart16ths > 0 ||
       selection.rangeEnd16ths < selection.sourceTotal16ths ||

@@ -79,6 +79,8 @@ type PartCandidate = {
 };
 
 type SelectionResult = {
+  /** Tracks whose part was placed only because the track was free. */
+  fillerSlots: Set<number>;
   assignments: Map<number, PartCandidate>;
   rankedParts: PartCandidate[];
   droppedDuplicates: Array<[PartCandidate, PartCandidate, number]>;
@@ -221,7 +223,7 @@ const ROLE_MIN_ACTIVE_BARS: Record<Role, number> = {
   chord: 3,
 };
 
-/** Shorter parts say too little to be given a role; see addSparseParts. */
+/** Shorter parts say too little to be given a role; see addRemainingParts. */
 const MIN_NOTES_FOR_ROLE = 3;
 const MAX_NOTES_PER_PATTERN = 120;
 const MAX_PREVIEW_NOTES_PER_TRACK = 900;
@@ -815,7 +817,11 @@ function assignPartsToSlots(
     const best = remaining[0];
     if (best.utilityScore < 8) continue;
     remaining.shift();
-    assignments.set(slot, best);
+    // Drums too short for the role still belong on a drum track.
+    const drumSlot = best.isDrumChannel
+      ? [1, 2].find((track) => !assignments.has(track))
+      : undefined;
+    assignments.set(drumSlot ?? slot, best);
   }
 
   return assignments;
@@ -872,6 +878,7 @@ function selectBestParts(
   const candidates = buildPartCandidates(laneNotes, timeline, range, noteModes);
   const [rankedParts, droppedDuplicates] = dedupeCandidates(candidates);
   return {
+    fillerSlots: new Set(),
     assignments: assignPartsToSlots(
       rankedParts.filter((candidate) => !isSparse(candidate)),
       range.totalBars,
@@ -882,25 +889,59 @@ function selectBestParts(
 }
 
 /**
- * Puts parts of one or two notes on instrument tracks that `usedTracks`, the
- * ones the busier parts need, leaves free. Parts that don't fit stay listed
- * but unselected.
+ * Puts parts that suited no track's role, or are too short to have one, on
+ * the instrument tracks left free. A part that would cost the others notes,
+ * by taking a track they overflow onto, stays listed but unselected.
  */
-function addSparseParts(
+function addRemainingParts(
   selection: SelectionResult,
-  usedTracks: number[],
+  timeline: MidiTimeline,
+  range: ImportRange,
 ): SelectionResult {
-  const assignments = new Map(selection.assignments);
-  const used = new Set([...usedTracks, ...assignments.keys()]);
-  for (const candidate of selection.rankedParts.filter(isSparse)) {
+  const placed = new Set(selection.assignments.values());
+  const remaining = selection.rankedParts.filter((part) => !placed.has(part));
+  if (remaining.length === 0) return selection;
+
+  const patternSteps = patternStepsForRange(range);
+  const bank = (candidate: SelectionResult) => {
+    try {
+      return bankTrackPatterns(
+        buildTrackPatterns(candidate, timeline, range.windows, false),
+        patternSteps,
+      );
+    } catch {
+      // The parts need more pattern banks than there are tracks.
+      return null;
+    }
+  };
+
+  let result = selection;
+  let banked = placed.size > 0 ? bank(selection) : null;
+  if (placed.size > 0 && !banked) return selection;
+
+  for (const candidate of remaining) {
     // Tracks 1 and 2 are OP-XY's drum tracks.
-    const slots = candidate.isDrumChannel ? [1, 2] : [4, 5, 6, 3, 7, 8];
-    const slot = slots.find((track) => !used.has(track));
-    if (slot === undefined) continue;
-    used.add(slot);
-    assignments.set(slot, candidate);
+    const slots = candidate.isDrumChannel
+      ? [1, 2, 4, 5, 6, 3, 7, 8]
+      : [4, 5, 6, 3, 7, 8, 2, 1];
+    const slot = slots.find(
+      (track) =>
+        !result.assignments.has(track) && !banked?.activeTracks.includes(track),
+    );
+    if (slot === undefined) break;
+    const next: SelectionResult = {
+      ...result,
+      assignments: new Map(result.assignments).set(slot, candidate),
+      fillerSlots: new Set(result.fillerSlots).add(slot),
+    };
+    const nextBanked = bank(next);
+    if (!nextBanked || nextBanked.droppedNotes > (banked?.droppedNotes ?? 0)) {
+      continue;
+    }
+    result = next;
+    banked = nextBanked;
   }
-  return { ...selection, assignments };
+  return result;
 }
 
 function midiToXyNotes(
@@ -1006,7 +1047,7 @@ function buildTrackPatterns(
   // Secondary parts are only made from, and because of, parts with a role.
   const withRole = new Map(
     Array.from(selection.assignments).filter(
-      ([, candidate]) => !isSparse(candidate),
+      ([slot]) => !selection.fillerSlots.has(slot),
     ),
   );
   const drumPrimary = withRole.get(1) ?? withRole.get(2);
@@ -1875,16 +1916,7 @@ export function buildMidiProjectFromBytes(
     };
     includeDerivedParts = false;
   } else {
-    if (selection.rankedParts.some(isSparse)) {
-      const usedTracks =
-        selection.assignments.size === 0
-          ? []
-          : bankTrackPatterns(
-              buildTrackPatterns(selection, timeline, range.windows, false),
-              patternStepsForRange(range),
-            ).activeTracks;
-      selection = addSparseParts(selection, usedTracks);
-    }
+    selection = addRemainingParts(selection, timeline, range);
     selectedTrackIds = Array.from(selection.assignments.values()).map(
       candidateId,
     );

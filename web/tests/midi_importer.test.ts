@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "fs";
 import { writeMidi, type MidiData, type MidiEvent } from "midi-file";
 import { buildMidiProjectFromBytes } from "../src/lib/xy/midiImporter";
+import { midiImportNeedsEditor } from "../src/lib/xy/midiImportWorkflow";
 import { resolvePatternPresetId } from "../src/lib/xy/opXyPresets";
 
 const BASELINE = "../src/one-off-changes-from-default/unnamed 1.xy";
@@ -947,5 +948,82 @@ describe("MIDI tracks with only one or two notes", () => {
     expect(result.summary.trackSelection!.selectedTrackIds).not.toContain(
       stray.id,
     );
+  });
+});
+
+describe("MIDI parts that suit no OP-XY track's usual role", () => {
+  const BAR = 1920;
+  const importParts = (parts: Part[]) =>
+    buildMidiProjectFromBytes(
+      partsMidi(parts),
+      "parts.mid",
+      new Uint8Array(readFileSync(BASELINE)),
+    );
+  /** A single-note line, too high for a bass and with no chords. */
+  const line = (channel: number, count = 32): Part => ({
+    channel,
+    notes: Array.from({ length: count }, (_, i) => [
+      Math.floor((i * 8 * BAR) / count),
+      64 + channel + (i % 11),
+    ]),
+  });
+  /** Sounding pitches of each part, from the tracks it was placed on. */
+  const placed = (result: ReturnType<typeof importParts>) =>
+    result.summary.trackSelection!.tracks.map((track) =>
+      track.assignedOpXyTracks.flatMap((host) =>
+        result.project.tracks[host].patterns.flatMap((pattern) =>
+          pattern.notes.map((note) => note.note),
+        ),
+      ),
+    );
+  const pitches = (parts: Part[]) =>
+    parts.map((part) => part.notes.map(([, note]) => note));
+
+  it.each([4, 5, 6, 7, 8])("imports all %i melodic lines", (count) => {
+    const parts = Array.from({ length: count }, (_, i) => line(i));
+    const result = importParts(parts);
+
+    expect(placed(result)).toEqual(pitches(parts));
+    const used = result.summary.trackSelection!.tracks.flatMap(
+      (track) => track.assignedOpXyTracks,
+    );
+    expect(new Set(used).size).toBe(count);
+    // The drum tracks are a last resort.
+    expect(used.some((track) => track < 2)).toBe(count > 6);
+  });
+
+  it("imports a part too short to have a role", () => {
+    const parts = [line(0), line(1), line(2), line(3, 3)];
+    expect(placed(importParts(parts))).toEqual(pitches(parts));
+  });
+
+  it("puts a short drum part on a drum track", () => {
+    const result = importParts([
+      line(0),
+      {
+        channel: 9,
+        notes: [
+          [0, 36],
+          [480, 38],
+          [960, 36],
+          [1440, 38],
+        ],
+      },
+    ]);
+    const drums = result.summary.trackSelection!.tracks[1];
+    expect(drums.assignedOpXyTracks).toEqual([0]);
+  });
+
+  it("leaves a part out, for the editor, before losing a busier part's notes", () => {
+    // 3 parts of 300 notes per pattern: three 120-note layers each.
+    const busy = [line(0, 600), line(1, 600), line(2, 600)];
+    const alone = importParts(busy);
+    const result = importParts([...busy, line(3)]);
+
+    expect(result.summary.importedNotes).toBe(alone.summary.importedNotes);
+    expect(result.summary.trackSelection!.tracks[3].assignedOpXyTracks).toEqual(
+      [],
+    );
+    expect(midiImportNeedsEditor(result.summary)).toBe(true);
   });
 });
