@@ -10,6 +10,7 @@ function summary(
     trackCount: number;
     maxInstrumentTracks: number;
     drumTrackCount: number;
+    assignedOpXyTracks: number[];
   }> = {},
 ) {
   const values = {
@@ -20,6 +21,7 @@ function summary(
     trackCount: 1,
     maxInstrumentTracks: 8,
     drumTrackCount: 0,
+    assignedOpXyTracks: [3],
     ...overrides,
   };
 
@@ -31,6 +33,7 @@ function summary(
       sourceTotal16ths: values.sourceTotal16ths,
       tracks: Array.from({ length: values.trackCount }, (_, index) => ({
         isDrum: index < values.drumTrackCount,
+        assignedOpXyTracks: values.assignedOpXyTracks,
       })),
       maxInstrumentTracks: values.maxInstrumentTracks,
     },
@@ -46,6 +49,12 @@ describe("MIDI import workflow", () => {
     expect(
       midiImportNeedsEditor(summary({ isSelectionRecommended: true })),
     ).toBe(true);
+  });
+
+  it("requires the editor when a part lands on a drum track", () => {
+    expect(midiImportNeedsEditor(summary({ assignedOpXyTracks: [0] }))).toBe(
+      true,
+    );
   });
 
   it("requires the editor when GM drum mapping can be adjusted", () => {

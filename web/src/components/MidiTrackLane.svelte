@@ -1,5 +1,6 @@
 <script lang="ts">
   import type {
+    MidiNoteMode,
     MidiPreviewNote,
     MidiTrackSelectionOption,
   } from "../lib/xy/midiImporter";
@@ -24,12 +25,24 @@
     track: MidiTrackSelectionOption,
     presetId: string,
   ) => void = () => {};
+  export let onNoteModeChange: (
+    track: MidiTrackSelectionOption,
+    noteMode: MidiNoteMode,
+  ) => void = () => {};
 
   // MIDI import authors on the built-in blank baseline.
   let firmwareBlockedIds: ReadonlySet<string> = new Set();
   onMount(() => {
     void firmwareBlockedPresetIds().then((ids) => (firmwareBlockedIds = ids));
   });
+
+  const noteModeHelp =
+    "Drums: converts General MIDI drum notes to the matching OP-XY drum sounds. Melody: keeps every note as it is in the file.";
+
+  function changeNoteMode(event: Event) {
+    const select = event.currentTarget as HTMLSelectElement;
+    onNoteModeChange(track, select.value as MidiNoteMode);
+  }
 
   $: compact = trackHeight < 42;
   $: assignedTrackNumbers = track.assignedOpXyTracks
@@ -122,6 +135,17 @@
         onChange={(presetId) => onPresetChange(track, presetId)}
       />
     </span>
+    <select
+      class="lane-note-mode"
+      value={track.noteMode}
+      disabled={selectionUpdating || !selected}
+      title={noteModeHelp}
+      aria-label={`Treat ${track.name} as`}
+      on:change={changeNoteMode}
+    >
+      <option value="drums">Drums</option>
+      <option value="melody">Melody</option>
+    </select>
     <span
       class="lane-destination"
       title={destinationTitle}
@@ -169,9 +193,9 @@
   .lane-header {
     box-sizing: border-box;
     display: grid;
-    grid-template-columns: 28px minmax(0, 1fr) 46px;
+    grid-template-columns: 24px minmax(0, 1fr) 68px 42px;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
     height: var(--track-height);
     min-height: var(--track-height);
     padding: 8px 12px;
@@ -243,6 +267,26 @@
     text-transform: uppercase;
   }
 
+  .lane-note-mode {
+    box-sizing: border-box;
+    width: 100%;
+    height: 24px;
+    min-height: 24px;
+    padding: 0 0 0 4px;
+    border: 1px solid #454545;
+    border-radius: 0;
+    background: #151515;
+    color: #d4d4d4;
+    font: inherit;
+    font-size: 10px;
+    font-weight: 650;
+  }
+
+  .lane-note-mode:focus-visible {
+    outline: 1px solid var(--xy-white-led);
+    outline-offset: 1px;
+  }
+
   .lane-roll {
     box-sizing: border-box;
     position: relative;
@@ -284,7 +328,7 @@
   }
 
   .midi-lane.compact .lane-header {
-    grid-template-columns: 22px minmax(0, 1fr) 40px;
+    grid-template-columns: 22px minmax(0, 1fr) 68px 40px;
     gap: 7px;
     padding: 3px 9px;
   }
@@ -312,6 +356,16 @@
   @media (max-width: 760px) {
     .midi-lane {
       grid-template-columns: var(--lane-header-width) minmax(0, 1fr);
+    }
+
+    .lane-header {
+      grid-template-columns: 20px minmax(0, 1fr) 66px 32px;
+      gap: 5px;
+      padding: 8px 6px;
+    }
+
+    .lane-destination {
+      min-width: 0;
     }
   }
 </style>

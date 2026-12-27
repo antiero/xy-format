@@ -1,3 +1,4 @@
+import { isDrumTrackIndex } from "./drumMidi";
 import type {
   MidiTrackSelectionOption,
   MidiTrackSelectionSummary,
@@ -11,7 +12,9 @@ type MidiEditorTrackSelection = Pick<
   | "sourceTotal16ths"
   | "maxInstrumentTracks"
 > & {
-  tracks: Array<Pick<MidiTrackSelectionOption, "isDrum">>;
+  tracks: Array<
+    Pick<MidiTrackSelectionOption, "isDrum" | "assignedOpXyTracks">
+  >;
 };
 
 export function midiImportNeedsEditor(
@@ -21,7 +24,11 @@ export function midiImportNeedsEditor(
   return (
     !!selection &&
     (selection.isSelectionRecommended ||
-      selection.tracks.some((track) => track.isDrum) ||
+      // The editor is where a part is set to import as drums or melody.
+      selection.tracks.some(
+        (track) =>
+          track.isDrum || track.assignedOpXyTracks.some(isDrumTrackIndex),
+      ) ||
       selection.rangeStart16ths > 0 ||
       selection.rangeEnd16ths < selection.sourceTotal16ths ||
       selection.tracks.length > selection.maxInstrumentTracks)

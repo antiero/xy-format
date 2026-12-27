@@ -15,6 +15,7 @@
   } from "../lib/xy/playback";
   import type {
     MidiImportOptions,
+    MidiNoteMode,
     MidiTrackSelectionOption,
     MidiTrackSelectionSummary,
   } from "../lib/xy/midiImporter";
@@ -25,7 +26,7 @@
     currentTickStore,
     isPlayingStore,
   } from "../stores/project";
-  import MidiDrumMapToggle from "./MidiDrumMapToggle.svelte";
+  import MidiNoteModeHelp from "./MidiNoteModeHelp.svelte";
   import MidiOutputControl from "./MidiOutputControl.svelte";
   import MidiTrackCanvas from "./MidiTrackCanvas.svelte";
   import TransportControls from "./TransportControls.svelte";
@@ -33,7 +34,6 @@
   export let project: XYProjectViewModel;
   export let selection: MidiTrackSelectionSummary;
   export let selectionUpdating = false;
-  export let mapGmDrums = true;
   export let onSelectionChange: (
     options: MidiImportOptions,
   ) => void | Promise<void> = () => {};
@@ -67,7 +67,6 @@
   $: effectiveSelectedIds = new Set(
     pendingFitTrackIds ?? selection.selectedTrackIds,
   );
-  $: hasDrumTracks = selection.tracks.some((track) => track.isDrum);
   $: effectiveSelectedBankCount = selectedBankCount(effectiveSelectedIds);
   $: cycleRangeValid =
     effectiveSelectedIds.size > 0 &&
@@ -78,7 +77,6 @@
       selection.selectedTrackIds.join("|"),
       selection.rangeStart16ths,
       selection.rangeEnd16ths,
-      mapGmDrums,
     ].join(":");
     if (key !== lastSelectionKey) {
       lastSelectionKey = key;
@@ -135,7 +133,6 @@
       selectedTrackIds: selection.selectedTrackIds,
       rangeStart16ths: selection.rangeStart16ths,
       rangeEnd16ths: selection.rangeEnd16ths,
-      mapGmDrums,
       ...options,
     });
   }
@@ -161,8 +158,25 @@
     announceDisplayMessage("MIDI UNAVAILABLE", "error");
   }
 
-  function toggleGmDrumMapping(checked: boolean) {
-    rebuildMidi({ mapGmDrums: checked });
+  function changeNoteMode(
+    track: MidiTrackSelectionOption,
+    noteMode: MidiNoteMode,
+  ) {
+    rebuildMidi({
+      noteModes: Object.fromEntries(
+        selection.tracks.map((candidate) => [
+          candidate.id,
+          candidate.id === track.id ? noteMode : candidate.noteMode,
+        ]),
+      ),
+      // Off channel 10 the part also becomes, or stops being, a drum track,
+      // so let the importer pick a sound to suit.
+      presetIdsByTrack: Object.fromEntries(
+        selection.tracks
+          .filter(({ id, channel }) => id !== track.id || channel === 10)
+          .map(({ id, presetId }) => [id, presetId]),
+      ),
+    });
   }
 
   function toggleTrack(track: MidiTrackSelectionOption) {
@@ -354,13 +368,7 @@
           selection.rangeEnd16ths,
         )}</span
       >
-      {#if hasDrumTracks}
-        <MidiDrumMapToggle
-          checked={mapGmDrums}
-          disabled={selectionUpdating}
-          onChange={toggleGmDrumMapping}
-        />
-      {/if}
+      <MidiNoteModeHelp />
       {#if selectionUpdating}
         <span>updating</span>
       {/if}
@@ -396,6 +404,7 @@
       {selectionUpdating}
       onToggle={toggleTrack}
       onPresetChange={changePreset}
+      onNoteModeChange={changeNoteMode}
       onSeek={seekPlayback}
       onCycleChange={changeCycleRange}
     />
