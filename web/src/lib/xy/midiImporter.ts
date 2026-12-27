@@ -68,7 +68,10 @@ type PartCandidate = {
   activeBars: number;
   polyphonyRatio: number;
   avgNotesPerOnset: number;
+  /** Plays drums: placed on tracks 1 and 2, with a drum sound. */
   isDrumChannel: boolean;
+  /** Its GM drum notes are converted to OP-XY's. */
+  mapDrums: boolean;
   drumNoteRatio: number;
   utilityScore: number;
   roleScores: Record<Role, number>;
@@ -76,10 +79,15 @@ type PartCandidate = {
 };
 
 type SelectionResult = {
+  /** Tracks whose part was placed only because the track was free. */
+  fillerSlots: Set<number>;
   assignments: Map<number, PartCandidate>;
   rankedParts: PartCandidate[];
   droppedDuplicates: Array<[PartCandidate, PartCandidate, number]>;
 };
+
+/** Whether a part's notes are GM drums to convert, or kept as they are. */
+export type MidiNoteMode = "drums" | "melody";
 
 export type MidiPreviewNote = {
   id: string;
@@ -96,6 +104,7 @@ export type MidiTrackSelectionOption = {
   name: string;
   role: MidiImportRole;
   isDrum: boolean;
+  noteMode: MidiNoteMode;
   noteCount: number;
   uniquePitches: number;
   activeBars: number;
@@ -144,7 +153,6 @@ export type MidiImportSummary = {
   ticksPerBeat: number;
   tempoChanges: number;
   timeSignatureChanges: number;
-  mapGmDrums: boolean;
   /** Legacy name for the number of timeline windows, each up to four bars. */
   patterns: number;
   scenes: number;
@@ -171,7 +179,8 @@ export type MidiImportOptions = {
   rangeStart16ths?: number;
   rangeEnd16ths?: number;
   fitToCapacity?: boolean;
-  mapGmDrums?: boolean;
+  /** By track id. Channel 10 is "drums" and the rest "melody" unless set. */
+  noteModes?: Record<string, MidiNoteMode>;
   presetIdsByTrack?: Record<string, string>;
 };
 
@@ -214,6 +223,8 @@ const ROLE_MIN_ACTIVE_BARS: Record<Role, number> = {
   chord: 3,
 };
 
+/** Shorter parts say too little to be given a role; see addRemainingParts. */
+const MIN_NOTES_FOR_ROLE = 3;
 const MAX_NOTES_PER_PATTERN = 120;
 const MAX_PREVIEW_NOTES_PER_TRACK = 900;
 const INSTRUMENT_TRACK_COUNT = 8;
@@ -222,12 +233,8 @@ const PATTERN_16THS = BAR_16THS * 4;
 
 let baselineBytesPromise: Promise<Uint8Array> | null = null;
 
-function shouldMapGmDrums(options: MidiImportOptions): boolean {
-  return options.mapGmDrums !== false;
-}
-
-function importedDrumNote(note: number, mapGmDrums: boolean): number {
-  return mapGmDrums ? opXyDrumNoteFromGm(note) : note;
+function importedDrumNote(note: number, mapDrums: boolean): number {
+  return mapDrums ? opXyDrumNoteFromGm(note) : note;
 }
 
 function isNoteOn(event: MidiEvent): event is MidiNoteOnEvent {
@@ -465,8 +472,7 @@ function partFingerprint(
   notesWindow: MidiNote[],
   timeline: MidiTimeline,
   range: ImportRange,
-  isDrumChannel: boolean,
-  mapGmDrums: boolean,
+  mapDrums: boolean,
 ): Set<string> {
   const sig = new Set<string>();
   if (notesWindow.length === 0) return sig;
@@ -475,9 +481,7 @@ function partFingerprint(
   for (const note of notesWindow) {
     const xyTick = Math.round(timeline.toOutputTick(note.absTick) - lo);
     const qTick = Math.round(xyTick / 120) * 120;
-    const pitch = isDrumChannel
-      ? importedDrumNote(note.note, mapGmDrums)
-      : note.note;
+    const pitch = importedDrumNote(note.note, mapDrums);
     sig.add(`${qTick}:${pitch}`);
   }
   return sig;
@@ -561,7 +565,7 @@ function buildPartCandidates(
   laneNotes: Map<LaneKey, MidiNote[]>,
   timeline: MidiTimeline,
   range: ImportRange,
-  mapGmDrums: boolean,
+  noteModes: Record<string, MidiNoteMode>,
 ): PartCandidate[] {
   const candidates: PartCandidate[] = [];
 
@@ -572,7 +576,7 @@ function buildPartCandidates(
       range.start16ths,
       range.total16ths,
     );
-    if (notesWindow.length < 3) continue;
+    if (notesWindow.length === 0) continue;
 
     const pitches = notesWindow.map((note) => note.note);
     const noteCount = notesWindow.length;
@@ -598,7 +602,10 @@ function buildPartCandidates(
     const avgNotesPerOnset = noteCount / Math.max(1, onsetCounts.size);
 
     const [, channel] = splitLaneKey(key);
-    const isDrumChannel = channel === GM_DRUM_MIDI_CHANNEL;
+    const onDrumChannel = channel === GM_DRUM_MIDI_CHANNEL;
+    const mapDrums =
+      (noteModes[key] ?? (onDrumChannel ? "drums" : "melody")) === "drums";
+    const isDrumChannel = onDrumChannel || mapDrums;
     const drumNoteHits = pitches.filter(
       (pitch) => 27 <= pitch && pitch <= 87,
     ).length;
@@ -635,26 +642,26 @@ function buildPartCandidates(
       polyphonyRatio,
       avgNotesPerOnset,
       isDrumChannel,
+      mapDrums,
       drumNoteRatio,
       utilityScore,
       roleScores,
-      fingerprint: partFingerprint(
-        notesWindow,
-        timeline,
-        range,
-        isDrumChannel,
-        mapGmDrums,
-      ),
+      fingerprint: partFingerprint(notesWindow, timeline, range, mapDrums),
     });
   }
 
   candidates.sort(
     (a, b) =>
+      Number(isSparse(a)) - Number(isSparse(b)) ||
       b.utilityScore - a.utilityScore ||
       b.noteCount - a.noteCount ||
       b.activeBars - a.activeBars,
   );
   return candidates;
+}
+
+function isSparse(candidate: PartCandidate): boolean {
+  return candidate.noteCount < MIN_NOTES_FOR_ROLE;
 }
 
 function dedupeCandidates(
@@ -810,7 +817,11 @@ function assignPartsToSlots(
     const best = remaining[0];
     if (best.utilityScore < 8) continue;
     remaining.shift();
-    assignments.set(slot, best);
+    // Drums too short for the role still belong on a drum track.
+    const drumSlot = best.isDrumChannel
+      ? [1, 2].find((track) => !assignments.has(track))
+      : undefined;
+    assignments.set(drumSlot ?? slot, best);
   }
 
   return assignments;
@@ -825,7 +836,7 @@ function assignSelectedPartsToSlots(
   );
   const preferredSlots: Record<Role, number[]> = {
     drum: [1, 2],
-    bass: [3, 2],
+    bass: [3],
     lead: [4, 5, 6],
     chord: [7, 8, 6],
   };
@@ -862,28 +873,82 @@ function selectBestParts(
   laneNotes: Map<LaneKey, MidiNote[]>,
   timeline: MidiTimeline,
   range: ImportRange,
-  mapGmDrums: boolean,
+  noteModes: Record<string, MidiNoteMode>,
 ): SelectionResult {
-  const candidates = buildPartCandidates(
-    laneNotes,
-    timeline,
-    range,
-    mapGmDrums,
-  );
+  const candidates = buildPartCandidates(laneNotes, timeline, range, noteModes);
   const [rankedParts, droppedDuplicates] = dedupeCandidates(candidates);
   return {
-    assignments: assignPartsToSlots(rankedParts, range.totalBars),
+    fillerSlots: new Set(),
+    assignments: assignPartsToSlots(
+      rankedParts.filter((candidate) => !isSparse(candidate)),
+      range.totalBars,
+    ),
     rankedParts,
     droppedDuplicates,
   };
+}
+
+/**
+ * Puts parts that suited no track's role, or are too short to have one, on
+ * the instrument tracks left free. A part that would cost the others notes,
+ * by taking a track they overflow onto, stays listed but unselected.
+ */
+function addRemainingParts(
+  selection: SelectionResult,
+  timeline: MidiTimeline,
+  range: ImportRange,
+): SelectionResult {
+  const placed = new Set(selection.assignments.values());
+  const remaining = selection.rankedParts.filter((part) => !placed.has(part));
+  if (remaining.length === 0) return selection;
+
+  const patternSteps = patternStepsForRange(range);
+  const bank = (candidate: SelectionResult) => {
+    try {
+      return bankTrackPatterns(
+        buildTrackPatterns(candidate, timeline, range.windows, false),
+        patternSteps,
+      );
+    } catch {
+      // The parts need more pattern banks than there are tracks.
+      return null;
+    }
+  };
+
+  let result = selection;
+  let banked = placed.size > 0 ? bank(selection) : null;
+  if (placed.size > 0 && !banked) return selection;
+
+  for (const candidate of remaining) {
+    // Tracks 1 and 2 are OP-XY's drum tracks.
+    const slots = candidate.isDrumChannel
+      ? [1, 2, 4, 5, 6, 3, 7, 8]
+      : [4, 5, 6, 3, 7, 8, 2, 1];
+    const slot = slots.find(
+      (track) =>
+        !result.assignments.has(track) && !banked?.activeTracks.includes(track),
+    );
+    if (slot === undefined) break;
+    const next: SelectionResult = {
+      ...result,
+      assignments: new Map(result.assignments).set(slot, candidate),
+      fillerSlots: new Set(result.fillerSlots).add(slot),
+    };
+    const nextBanked = bank(next);
+    if (!nextBanked || nextBanked.droppedNotes > (banked?.droppedNotes ?? 0)) {
+      continue;
+    }
+    result = next;
+    banked = nextBanked;
+  }
+  return result;
 }
 
 function midiToXyNotes(
   midiNotes: MidiNote[],
   timeline: MidiTimeline,
   window: MidiPatternWindow,
-  isDrum: boolean,
-  mapGmDrums: boolean,
+  mapDrums: boolean,
 ): PatternNoteInput[] {
   const xyNotes: PatternNoteInput[] = [];
   const patternTicks = window.steps * STEP_TICKS;
@@ -907,7 +972,7 @@ function midiToXyNotes(
     );
     xyNotes.push({
       step,
-      note: isDrum ? importedDrumNote(note.note, mapGmDrums) : note.note,
+      note: importedDrumNote(note.note, mapDrums),
       velocity: Math.max(1, Math.min(127, note.velocity)),
       tickOffset,
       gateTicks,
@@ -925,12 +990,12 @@ function midiToXyNotes(
 
 function deriveSecondaryDrumWindow(
   notesWindow: MidiNote[],
-  mapGmDrums: boolean,
+  mapDrums: boolean,
 ): MidiNote[] {
   const highPerc: MidiNote[] = [];
   const baseHits: MidiNote[] = [];
   for (const note of notesWindow) {
-    const mapped = importedDrumNote(note.note, mapGmDrums);
+    const mapped = importedDrumNote(note.note, mapDrums);
     if (mapped >= 56 || [54, 55, 67, 68, 69, 70, 71].includes(mapped)) {
       highPerc.push(note);
     } else {
@@ -977,20 +1042,19 @@ function buildTrackPatterns(
   timeline: MidiTimeline,
   windows: MidiPatternWindow[],
   includeDerivedParts = true,
-  mapGmDrums = true,
 ): Map<number, Array<PatternNoteInput[] | null>> {
   const trackPatterns = new Map<number, Array<PatternNoteInput[] | null>>();
-  const drumPrimary =
-    selection.assignments.get(1) ?? selection.assignments.get(2);
-  const chordPrimary =
-    selection.assignments.get(7) ??
-    selection.assignments.get(8) ??
-    selection.assignments.get(6);
+  // Secondary parts are only made from, and because of, parts with a role.
+  const withRole = new Map(
+    Array.from(selection.assignments).filter(
+      ([slot]) => !selection.fillerSlots.has(slot),
+    ),
+  );
+  const drumPrimary = withRole.get(1) ?? withRole.get(2);
+  const chordPrimary = withRole.get(7) ?? withRole.get(8) ?? withRole.get(6);
   const deriveMissingRoles =
     new Set(
-      Array.from(selection.assignments.values()).map((candidate) =>
-        candidate.key.join(":"),
-      ),
+      Array.from(withRole.values()).map((candidate) => candidate.key.join(":")),
     ).size > 1;
 
   for (let slot = 1; slot <= 8; slot++) {
@@ -1017,7 +1081,7 @@ function buildTrackPatterns(
           window.sourceStartTick,
           window.sourceEndTick,
         );
-        sourceNotes = deriveSecondaryDrumWindow(base, mapGmDrums);
+        sourceNotes = deriveSecondaryDrumWindow(base, drumPrimary.mapDrums);
       } else if (
         includeDerivedParts &&
         role === "chord" &&
@@ -1038,8 +1102,9 @@ function buildTrackPatterns(
               sourceNotes,
               timeline,
               window,
-              role === "drum",
-              mapGmDrums,
+              // Without a part of its own, a drum track echoes the main one.
+              candidate?.mapDrums ??
+                (role === "drum" && !!drumPrimary?.mapDrums),
             )
           : [];
       // Patterns past the device's 120-note limit are split into overflow
@@ -1135,7 +1200,6 @@ function candidatePatternBankCost(
   candidate: PartCandidate,
   timeline: MidiTimeline,
   windows: MidiPatternWindow[],
-  mapGmDrums: boolean,
 ): Pick<MidiTrackSelectionOption, "uniquePatternCount" | "bankCount"> {
   const uniqueSignatures = new Set<string>();
 
@@ -1151,8 +1215,7 @@ function candidatePatternBankCost(
             sourceNotes,
             timeline,
             window,
-            candidate.isDrumChannel,
-            mapGmDrums,
+            candidate.mapDrums,
           ).slice(0, MAX_NOTES_PER_PATTERN)
         : [];
     if (xyNotes.length > 0) {
@@ -1170,7 +1233,6 @@ function candidatePatternBankCost(
 function candidatePreviewNotes(
   candidate: PartCandidate,
   midiTpb: number,
-  mapGmDrums: boolean,
 ): MidiPreviewNote[] {
   const tick16th = ticksPer16th(midiTpb);
   const stride = Math.max(
@@ -1185,9 +1247,7 @@ function candidatePreviewNotes(
       id: `${candidateId(candidate)}:${index}`,
       start16ths: Math.max(0, note.absTick / tick16th),
       duration16ths: Math.max(0.125, note.gateTicks / tick16th),
-      note: candidate.isDrumChannel
-        ? importedDrumNote(note.note, mapGmDrums)
-        : note.note,
+      note: importedDrumNote(note.note, candidate.mapDrums),
       velocity: note.velocity,
     });
   }
@@ -1200,7 +1260,6 @@ function buildTrackSelectionOption(
   trackNames: string[],
   timeline: MidiTimeline,
   range: ImportRange,
-  mapGmDrums: boolean,
   programTimeline: ReturnType<typeof collectMidiProgramTimeline>,
   presetIdsByTrack: Record<string, string>,
 ): MidiTrackSelectionOption {
@@ -1212,11 +1271,7 @@ function buildTrackSelectionOption(
     baseName.trim().length > 0
       ? baseName.trim()
       : `MIDI track ${midiTrackIndex + 1}`;
-  const previewNotes = candidatePreviewNotes(
-    candidate,
-    timeline.ticksPerBeat,
-    mapGmDrums,
-  );
+  const previewNotes = candidatePreviewNotes(candidate, timeline.ticksPerBeat);
   const displayPitches = previewNotes.map((note) => note.note);
   const pitchMin =
     displayPitches.length > 0
@@ -1259,6 +1314,7 @@ function buildTrackSelectionOption(
     name: displayName,
     role: bestRole(candidate),
     isDrum: candidate.isDrumChannel,
+    noteMode: candidate.mapDrums ? "drums" : "melody",
     noteCount: candidate.noteCount,
     uniquePitches: candidate.uniquePitches,
     activeBars: candidate.activeBars,
@@ -1266,7 +1322,7 @@ function buildTrackSelectionOption(
     pitchMax,
     start16ths: trackStart16ths,
     end16ths,
-    ...candidatePatternBankCost(candidate, timeline, range.windows, mapGmDrums),
+    ...candidatePatternBankCost(candidate, timeline, range.windows),
     ...program,
     presetId,
     assignedOpXyTracks: [],
@@ -1382,19 +1438,14 @@ function bankCountForSelectedCandidates(args: {
   selectedTrackIds: readonly string[];
   timeline: MidiTimeline;
   range: ImportRange;
-  mapGmDrums: boolean;
 }): number {
   const selected = new Set(args.selectedTrackIds);
   return args.candidates.reduce((sum, candidate) => {
     if (!selected.has(candidateId(candidate))) return sum;
     return (
       sum +
-      candidatePatternBankCost(
-        candidate,
-        args.timeline,
-        args.range.windows,
-        args.mapGmDrums,
-      ).bankCount
+      candidatePatternBankCost(candidate, args.timeline, args.range.windows)
+        .bankCount
     );
   }, 0);
 }
@@ -1405,7 +1456,6 @@ function maxSafeRangeForSelected(args: {
   timeline: MidiTimeline;
   start16ths: number;
   sourceTotal16ths: number;
-  mapGmDrums: boolean;
 }): ImportRange | null {
   const fullRange = rangeFromBounds(
     args.timeline,
@@ -1425,7 +1475,6 @@ function maxSafeRangeForSelected(args: {
       selectedTrackIds: args.selectedTrackIds,
       timeline: args.timeline,
       range: candidateRange,
-      mapGmDrums: args.mapGmDrums,
     });
     if (bankCount > INSTRUMENT_TRACK_COUNT) break;
     lastSafe = candidateRange;
@@ -1746,7 +1795,6 @@ export function buildMidiProjectFromBytes(
   presetDonors = donorsForTarget(presetDonors, baselineBytes);
   for (const id of Object.keys(presetDonors)) firmwareBlockedIds.delete(id);
   const midi = parseMidi(midiBytes);
-  const mapGmDrums = shouldMapGmDrums(options);
 
   const laneNotes = extractMidiParts(midi);
   const sourceTicks = midiSourceTickRange(laneNotes);
@@ -1767,7 +1815,7 @@ export function buildMidiProjectFromBytes(
       laneNotes,
       timeline,
       currentRange,
-      mapGmDrums,
+      options.noteModes ?? {},
     );
     const trackOptions = fullSelection.rankedParts
       .map((candidate) =>
@@ -1776,7 +1824,6 @@ export function buildMidiProjectFromBytes(
           trackNames,
           timeline,
           currentRange,
-          mapGmDrums,
           programTimeline,
           options.presetIdsByTrack ?? {},
         ),
@@ -1790,28 +1837,23 @@ export function buildMidiProjectFromBytes(
     const optionsById = new Map(
       trackOptions.map((option) => [option.id, option]),
     );
-    const requiredBankCount = trackOptions.reduce(
-      (sum, option) => sum + option.bankCount,
-      0,
-    );
-    return { fullSelection, trackOptions, optionsById, requiredBankCount };
+    const withRole = fullSelection.rankedParts
+      .filter((candidate) => !isSparse(candidate))
+      .map((candidate) => optionsById.get(candidateId(candidate))!);
+    const needsSelection =
+      withRole.length > INSTRUMENT_TRACK_COUNT ||
+      withRole.reduce((sum, option) => sum + option.bankCount, 0) >
+        INSTRUMENT_TRACK_COUNT;
+    return { fullSelection, trackOptions, optionsById, needsSelection };
   }
 
   let rangeSelection = buildSelectionForRange(range);
   const shouldUseExplicitSelection =
-    options.selectedTrackIds !== undefined ||
-    rangeSelection.requiredBankCount > INSTRUMENT_TRACK_COUNT ||
-    rangeSelection.trackOptions.length > INSTRUMENT_TRACK_COUNT;
+    options.selectedTrackIds !== undefined || rangeSelection.needsSelection;
 
   let selection = rangeSelection.fullSelection;
   let includeDerivedParts = true;
-  let selectedTrackIds: LaneKey[] = Array.from(
-    new Set(
-      Array.from(rangeSelection.fullSelection.assignments.values()).map(
-        (candidate) => candidateId(candidate),
-      ),
-    ),
-  );
+  let selectedTrackIds: LaneKey[] = [];
 
   if (shouldUseExplicitSelection) {
     selectedTrackIds =
@@ -1838,7 +1880,6 @@ export function buildMidiProjectFromBytes(
         timeline,
         start16ths: range.start16ths,
         sourceTotal16ths,
-        mapGmDrums,
       });
       if (safeRange) {
         range = safeRange;
@@ -1874,6 +1915,11 @@ export function buildMidiProjectFromBytes(
       rankedParts: selectedCandidates,
     };
     includeDerivedParts = false;
+  } else {
+    selection = addRemainingParts(selection, timeline, range);
+    selectedTrackIds = Array.from(selection.assignments.values()).map(
+      candidateId,
+    );
   }
 
   if (selection.assignments.size === 0) {
@@ -1885,7 +1931,6 @@ export function buildMidiProjectFromBytes(
     timeline,
     range.windows,
     includeDerivedParts,
-    mapGmDrums,
   );
   let banked: BankedArrangement;
   const patternSteps = patternStepsForRange(range);
@@ -1901,7 +1946,6 @@ export function buildMidiProjectFromBytes(
       timeline,
       range.windows,
       false,
-      mapGmDrums,
     );
     try {
       banked = bankTrackPatterns(sourceOnlyPatterns, patternSteps);
@@ -1918,7 +1962,6 @@ export function buildMidiProjectFromBytes(
       timeline,
       range.windows,
       false,
-      mapGmDrums,
     );
     try {
       const sourceOnly = bankTrackPatterns(sourceOnlyPatterns, patternSteps);
@@ -1995,7 +2038,6 @@ export function buildMidiProjectFromBytes(
     ticksPerBeat: midiTpb,
     tempoChanges: timeline.tempoChanges.length,
     timeSignatureChanges: timeline.timeSignatureChanges.length,
-    mapGmDrums,
     patterns: range.numPatterns,
     scenes: range.numPatterns,
     totalBars: range.totalBars,

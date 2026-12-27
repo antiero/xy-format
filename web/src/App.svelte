@@ -265,7 +265,12 @@
       selectedTrackIds: summary.trackSelection?.selectedTrackIds,
       rangeStart16ths: summary.rangeStart16ths,
       rangeEnd16ths: summary.rangeEnd16ths,
-      mapGmDrums: summary.mapGmDrums,
+      noteModes: Object.fromEntries(
+        (summary.trackSelection?.tracks ?? []).map((track) => [
+          track.id,
+          track.noteMode,
+        ]),
+      ),
       presetIdsByTrack: Object.fromEntries(
         (summary.trackSelection?.tracks ?? []).map((track) => [
           track.id,
@@ -637,7 +642,6 @@
         project={$projectStore}
         {importSummary}
         {midiSelectionUpdating}
-        mapGmDrums={midiImportOptions.mapGmDrums ?? true}
         onMidiTrackSelectionChange={updateMidiTrackSelection}
       />
     {/if}

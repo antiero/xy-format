@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
   import type {
+    MidiNoteMode,
     MidiTrackSelectionOption,
     MidiTrackSelectionSummary,
   } from "../lib/xy/midiImporter";
@@ -20,6 +21,10 @@
   export let onPresetChange: (
     track: MidiTrackSelectionOption,
     presetId: string,
+  ) => void = () => {};
+  export let onNoteModeChange: (
+    track: MidiTrackSelectionOption,
+    noteMode: MidiNoteMode,
   ) => void = () => {};
   export let onSeek: (position16ths: number) => void = () => {};
   export let onCycleChange: (
@@ -323,6 +328,7 @@
       {selectionUpdating}
       {onToggle}
       {onPresetChange}
+      {onNoteModeChange}
     />
   {/each}
 
