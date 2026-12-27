@@ -171,7 +171,76 @@ function constantMeterMidi(numerator: number, denominator: number): Uint8Array {
   );
 }
 
+/** One short note at the start of each bar. */
+function oneNotePerBarMidi(bars: number, numerator: number): Uint8Array {
+  const ticksPerBeat = 480;
+  const events: Array<{ tick: number; event: Omit<MidiEvent, "deltaTime"> }> = [
+    {
+      tick: 0,
+      event: {
+        type: "timeSignature",
+        meta: true,
+        numerator,
+        denominator: 4,
+        metronome: 24,
+        thirtyseconds: 8,
+      },
+    },
+  ];
+  for (let bar = 0; bar < bars; bar++) {
+    const tick = bar * numerator * ticksPerBeat;
+    const note = { channel: 0, noteNumber: 60 + (bar % 5) };
+    events.push(
+      { tick, event: { type: "noteOn", ...note, velocity: 90 } },
+      { tick: tick + 240, event: { type: "noteOff", ...note, velocity: 0 } },
+    );
+  }
+  return new Uint8Array(
+    writeMidi({
+      header: { format: 0, numTracks: 1, ticksPerBeat },
+      tracks: [
+        [
+          ...trackFromAbsolute(events),
+          { deltaTime: 0, type: "endOfTrack", meta: true },
+        ],
+      ],
+    }),
+  );
+}
+
 describe("variable MIDI timeline import", () => {
+  // On OP-XY a note added to a 1-step pattern repeats on every step.
+  it.each([
+    { bars: 5, numerator: 4, scenes: [64, 16], empty: 16 },
+    { bars: 6, numerator: 4, scenes: [64, 32], empty: 16 },
+    { bars: 5, numerator: 3, scenes: [48, 12], empty: 12 },
+  ])(
+    "gives empty patterns a usable length in $bars bars of $numerator/4",
+    ({ bars, numerator, scenes, empty }) => {
+      const project = buildMidiProjectFromBytes(
+        oneNotePerBarMidi(bars, numerator),
+        "uneven.mid",
+        new Uint8Array(readFileSync(BASELINE)),
+      ).project.imageProject;
+
+      for (let track = 1; track <= 16; track++) {
+        for (let p = 0; p < project.getPatternCount(track); p++) {
+          if (project.getNotes(track, p).length > 0) continue;
+          expect(project.getPatternSteps(track, p)).toBe(empty);
+        }
+      }
+      // OP-XY plays a scene for as long as its longest pattern.
+      const lengths = scenes.map((_, scene) =>
+        Math.max(
+          ...project
+            .getSceneRow(scene)
+            .patterns.map((p, t) => project.getPatternSteps(t + 1, p)),
+        ),
+      );
+      expect(lengths).toEqual(scenes);
+    },
+  );
+
   it("groups four musical bars and bakes tempo changes into pattern timing", () => {
     const midi = parseMidi(goldenBrownTimingMidi());
     const timeline = buildMidiTimeline(midi, {
