@@ -214,6 +214,8 @@ const ROLE_MIN_ACTIVE_BARS: Record<Role, number> = {
   chord: 3,
 };
 
+/** Shorter parts say too little to be given a role; see addSparseParts. */
+const MIN_NOTES_FOR_ROLE = 3;
 const MAX_NOTES_PER_PATTERN = 120;
 const MAX_PREVIEW_NOTES_PER_TRACK = 900;
 const INSTRUMENT_TRACK_COUNT = 8;
@@ -572,7 +574,7 @@ function buildPartCandidates(
       range.start16ths,
       range.total16ths,
     );
-    if (notesWindow.length < 3) continue;
+    if (notesWindow.length === 0) continue;
 
     const pitches = notesWindow.map((note) => note.note);
     const noteCount = notesWindow.length;
@@ -650,11 +652,16 @@ function buildPartCandidates(
 
   candidates.sort(
     (a, b) =>
+      Number(isSparse(a)) - Number(isSparse(b)) ||
       b.utilityScore - a.utilityScore ||
       b.noteCount - a.noteCount ||
       b.activeBars - a.activeBars,
   );
   return candidates;
+}
+
+function isSparse(candidate: PartCandidate): boolean {
+  return candidate.noteCount < MIN_NOTES_FOR_ROLE;
 }
 
 function dedupeCandidates(
@@ -872,10 +879,35 @@ function selectBestParts(
   );
   const [rankedParts, droppedDuplicates] = dedupeCandidates(candidates);
   return {
-    assignments: assignPartsToSlots(rankedParts, range.totalBars),
+    assignments: assignPartsToSlots(
+      rankedParts.filter((candidate) => !isSparse(candidate)),
+      range.totalBars,
+    ),
     rankedParts,
     droppedDuplicates,
   };
+}
+
+/**
+ * Puts parts of one or two notes on instrument tracks that `usedTracks`, the
+ * ones the busier parts need, leaves free. Parts that don't fit stay listed
+ * but unselected.
+ */
+function addSparseParts(
+  selection: SelectionResult,
+  usedTracks: number[],
+): SelectionResult {
+  const assignments = new Map(selection.assignments);
+  const used = new Set([...usedTracks, ...assignments.keys()]);
+  for (const candidate of selection.rankedParts.filter(isSparse)) {
+    // Tracks 1 and 2 play drums, so their notes are mapped to drum sounds.
+    const slots = candidate.isDrumChannel ? [1, 2] : [4, 5, 6, 3, 7, 8];
+    const slot = slots.find((track) => !used.has(track));
+    if (slot === undefined) continue;
+    used.add(slot);
+    assignments.set(slot, candidate);
+  }
+  return { ...selection, assignments };
 }
 
 function midiToXyNotes(
@@ -980,17 +1012,17 @@ function buildTrackPatterns(
   mapGmDrums = true,
 ): Map<number, Array<PatternNoteInput[] | null>> {
   const trackPatterns = new Map<number, Array<PatternNoteInput[] | null>>();
-  const drumPrimary =
-    selection.assignments.get(1) ?? selection.assignments.get(2);
-  const chordPrimary =
-    selection.assignments.get(7) ??
-    selection.assignments.get(8) ??
-    selection.assignments.get(6);
+  // Secondary parts are only made from, and because of, parts with a role.
+  const withRole = new Map(
+    Array.from(selection.assignments).filter(
+      ([, candidate]) => !isSparse(candidate),
+    ),
+  );
+  const drumPrimary = withRole.get(1) ?? withRole.get(2);
+  const chordPrimary = withRole.get(7) ?? withRole.get(8) ?? withRole.get(6);
   const deriveMissingRoles =
     new Set(
-      Array.from(selection.assignments.values()).map((candidate) =>
-        candidate.key.join(":"),
-      ),
+      Array.from(withRole.values()).map((candidate) => candidate.key.join(":")),
     ).size > 1;
 
   for (let slot = 1; slot <= 8; slot++) {
@@ -1790,28 +1822,23 @@ export function buildMidiProjectFromBytes(
     const optionsById = new Map(
       trackOptions.map((option) => [option.id, option]),
     );
-    const requiredBankCount = trackOptions.reduce(
-      (sum, option) => sum + option.bankCount,
-      0,
-    );
-    return { fullSelection, trackOptions, optionsById, requiredBankCount };
+    const withRole = fullSelection.rankedParts
+      .filter((candidate) => !isSparse(candidate))
+      .map((candidate) => optionsById.get(candidateId(candidate))!);
+    const needsSelection =
+      withRole.length > INSTRUMENT_TRACK_COUNT ||
+      withRole.reduce((sum, option) => sum + option.bankCount, 0) >
+        INSTRUMENT_TRACK_COUNT;
+    return { fullSelection, trackOptions, optionsById, needsSelection };
   }
 
   let rangeSelection = buildSelectionForRange(range);
   const shouldUseExplicitSelection =
-    options.selectedTrackIds !== undefined ||
-    rangeSelection.requiredBankCount > INSTRUMENT_TRACK_COUNT ||
-    rangeSelection.trackOptions.length > INSTRUMENT_TRACK_COUNT;
+    options.selectedTrackIds !== undefined || rangeSelection.needsSelection;
 
   let selection = rangeSelection.fullSelection;
   let includeDerivedParts = true;
-  let selectedTrackIds: LaneKey[] = Array.from(
-    new Set(
-      Array.from(rangeSelection.fullSelection.assignments.values()).map(
-        (candidate) => candidateId(candidate),
-      ),
-    ),
-  );
+  let selectedTrackIds: LaneKey[] = [];
 
   if (shouldUseExplicitSelection) {
     selectedTrackIds =
@@ -1874,6 +1901,26 @@ export function buildMidiProjectFromBytes(
       rankedParts: selectedCandidates,
     };
     includeDerivedParts = false;
+  } else {
+    if (selection.rankedParts.some(isSparse)) {
+      const usedTracks =
+        selection.assignments.size === 0
+          ? []
+          : bankTrackPatterns(
+              buildTrackPatterns(
+                selection,
+                timeline,
+                range.windows,
+                false,
+                mapGmDrums,
+              ),
+              patternStepsForRange(range),
+            ).activeTracks;
+      selection = addSparseParts(selection, usedTracks);
+    }
+    selectedTrackIds = Array.from(selection.assignments.values()).map(
+      candidateId,
+    );
   }
 
   if (selection.assignments.size === 0) {
