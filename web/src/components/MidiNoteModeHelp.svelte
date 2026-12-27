@@ -32,9 +32,9 @@
     <section>
       <h3>Drums</h3>
       <p>
-        Moves the main MIDI drum notes to OP-XY's drum keys. A kick on MIDI note
+        Moves standard MIDI drum notes to OP-XY's drum keys. A kick on MIDI note
         36 (C1 in Logic and Ableton Live) moves to the low F key. Keys ringed in
-        orange show the MIDI note that moves there.
+        orange show the main MIDI note that moves there.
       </p>
       <OpXyKeyboardGuide mode="drums" />
     </section>

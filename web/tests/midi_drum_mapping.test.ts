@@ -5,6 +5,8 @@ import {
   buildMidiProjectFromBytes,
   type MidiImportOptions,
 } from "../src/lib/xy/midiImporter";
+import { gmDrumNote } from "../src/lib/xy/drumMidi";
+import { OP_XY_KEYS } from "../src/lib/xy/opXyKeyboard";
 
 const BASELINE = "../src/one-off-changes-from-default/unnamed 1.xy";
 
@@ -74,14 +76,45 @@ function importedDrumNotes(
 }
 
 describe("MIDI GM drum mapping", () => {
-  it("maps channel 10 GM drums to the OP-XY percussion map by default", () => {
-    const result = importedDrumNotes([
-      35, 36, 37, 38, 39, 40, 42, 44, 45, 46, 47, 49, 50, 56, 70,
-    ]);
+  // Checked by ear and by recording against OP-XY's Boop kit.
+  it.each([
+    ["Kick", [35, 36]],
+    ["Snare", [38]],
+    ["Snare 2", [40]],
+    ["Rim", [37]],
+    ["Clap", [39]],
+    ["Tamb", [54]],
+    ["Shaker", [69, 70, 82]],
+    ["Closed hat", [42, 44]],
+    ["Open hat", [46]],
+    ["Clave", [75]],
+    ["Low tom", [41, 43, 45]],
+    ["Ride", [51, 53, 59]],
+    ["Mid tom", [47, 66]],
+    ["Crash", [49, 52, 55, 57]],
+    ["High tom", [48, 50, 65]],
+    ["Triangle", [80, 81]],
+    ["Low conga", [61, 64]],
+    ["High conga", [60, 62, 63]],
+    ["Cowbell", [56]],
+    ["Guiro", [73, 74]],
+    ["Perc", [67, 68]],
+    ["Perc 2", [76, 77]],
+  ])("imports GM drums onto OP-XY's %s key", (drum, gmNotes) => {
+    const key = OP_XY_KEYS.find((candidate) => candidate.drum === drum)!;
+    expect(importedDrumNotes(gmNotes)).toEqual(gmNotes.map(() => key.midiNote));
+  });
 
-    expect(result).toEqual([
-      53, 53, 57, 56, 62, 56, 61, 61, 65, 63, 67, 49, 69, 56, 60,
-    ]);
+  it("brings exported drums back to the same key", () => {
+    const keys = OP_XY_KEYS.map((key) => key.midiNote);
+    const exported = keys.map(gmDrumNote);
+    expect(new Set(exported).size).toBe(24);
+
+    // GM has no second kick or closed hi-hat of its own to import separately.
+    const merged: Record<number, number> = { 54: 53, 62: 61 };
+    expect(importedDrumNotes(exported)).toEqual(
+      keys.map((key) => merged[key] ?? key),
+    );
   });
 
   it("can leave channel 10 drum note numbers unchanged", () => {
@@ -104,7 +137,7 @@ describe("MIDI GM drum mapping", () => {
     expect(result.summary.trackSelection?.tracks[0].previewNotes).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ note: 53 }),
-        expect.objectContaining({ note: 56 }),
+        expect.objectContaining({ note: 55 }),
         expect.objectContaining({ note: 61 }),
       ]),
     );
@@ -194,8 +227,8 @@ describe("note mode of each MIDI part", () => {
     expect(melody.notes).toEqual([60, 62, 64, 65]);
     expect(drums).toEqual({
       opXyTrack: 1,
-      notes: [53, 61, 56, 61],
-      preview: [53, 61, 56, 61],
+      notes: [53, 61, 55, 61],
+      preview: [53, 61, 55, 61],
     });
     expect(result.summary.trackSelection!.tracks[1].presetId).toBe("drum-boop");
   });

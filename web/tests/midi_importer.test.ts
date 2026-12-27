@@ -928,7 +928,7 @@ describe("MIDI tracks with only one or two notes", () => {
       melody(0, 60),
       { channel: 9, notes: [[0, 49]] },
     ]);
-    expect(notesOn(result)[0].flat()).toEqual(["49@0"]);
+    expect(notesOn(result)[0].flat()).toEqual(["68@0"]);
   });
 
   it("never takes a track that busier parts need", () => {

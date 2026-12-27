@@ -9,18 +9,32 @@ describe("OP-XY keyboard guide", () => {
     expect(OP_XY_KEYS.filter((key) => key.isBlack)).toHaveLength(10);
   });
 
-  it("shows each common GM drum on the key it imports to", () => {
-    const shown = OP_XY_KEYS.flatMap((key) =>
-      key.gmNotes.map((note) => [note, key.noteName, key.drum]),
-    );
-    expect(shown).toEqual([
-      [36, "F", "Kick"],
-      [38, "G♯", "Snare 2"],
-      [42, "C♯", "Closed hat"],
-      [46, "D♯", "Open hat"],
-      [45, "F", "Low tom"],
-      [47, "G", "Mid tom"],
-      [50, "A", "High tom"],
+  it("shows a GM drum note on every key that one imports to", () => {
+    expect(OP_XY_KEYS.map((key) => [key.drum, key.gmNote])).toEqual([
+      ["Kick", 36],
+      ["Kick 2", undefined],
+      ["Snare", 38],
+      ["Snare 2", 40],
+      ["Rim", 37],
+      ["Clap", 39],
+      ["Tamb", 54],
+      ["Shaker", 70],
+      ["Closed hat", 42],
+      ["Closed hat 2", undefined],
+      ["Open hat", 46],
+      ["Clave", 75],
+      ["Low tom", 45],
+      ["Ride", 51],
+      ["Mid tom", 47],
+      ["Crash", 49],
+      ["High tom", 50],
+      ["Triangle", 81],
+      ["Low conga", 64],
+      ["High conga", 63],
+      ["Cowbell", 56],
+      ["Guiro", 73],
+      ["Perc", 67],
+      ["Perc 2", 76],
     ]);
   });
 });

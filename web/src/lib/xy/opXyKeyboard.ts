@@ -1,4 +1,4 @@
-import { opXyDrumNoteFromGm } from "./drumMidi";
+import { gmDrumNote, opXyDrumNoteFromGm } from "./drumMidi";
 
 export type OpXyKey = {
   midiNote: number;
@@ -6,8 +6,8 @@ export type OpXyKey = {
   isBlack: boolean;
   /** Sound on this key in OP-XY's default drum kit, Boop. */
   drum: string;
-  /** Common GM drum notes that import as drums onto this key. */
-  gmNotes: number[];
+  /** The main GM drum note that imports as drums onto this key, if any. */
+  gmNote?: number;
 };
 
 const LOWEST_KEY = 53;
@@ -38,20 +38,17 @@ const DRUMS = [
   "Perc",
   "Perc 2",
 ];
-/** Kick, snare, closed and open hi-hat, and low, mid and high tom. */
-const GM_EXAMPLES = [36, 38, 42, 46, 45, 47, 50];
 
 /** OP-XY's 24 keys, low F to high E. */
 export const OP_XY_KEYS: OpXyKey[] = DRUMS.map((drum, index) => {
   const midiNote = LOWEST_KEY + index;
   const noteName = NOTE_NAMES[midiNote % 12];
+  const gmNote = gmDrumNote(midiNote);
   return {
     midiNote,
     noteName,
     isBlack: noteName.includes("♯"),
     drum,
-    gmNotes: GM_EXAMPLES.filter(
-      (note) => opXyDrumNoteFromGm(note) === midiNote,
-    ),
+    gmNote: opXyDrumNoteFromGm(gmNote) === midiNote ? gmNote : undefined,
   };
 });

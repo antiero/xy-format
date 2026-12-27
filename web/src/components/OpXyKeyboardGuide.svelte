@@ -14,18 +14,18 @@
       {#each keys as key, index (key.midiNote)}
         <li
           class:black={key.isBlack}
-          class:target={mode === "drums" && key.gmNotes.length > 0}
+          class:target={mode === "drums" && key.gmNote !== undefined}
           style={`grid-column: ${COLUMNS[index]} / span 2;`}
         >
           {#if mode === "drums"}
             <span class="visually-hidden">{key.noteName}:</span>
             <strong>{key.drum}</strong>
-            {#each key.gmNotes as note}
+            {#if key.gmNote !== undefined}
               <small
                 ><span class="visually-hidden">from MIDI note</span>
-                {note}</small
+                {key.gmNote}</small
               >
-            {/each}
+            {/if}
           {:else}
             <strong>{key.noteName}</strong>
           {/if}
